@@ -126,8 +126,8 @@ function helpRows() {
     ['取り消し', SOLO
       ? `${SOLO_KEY.undo}。敵が次に行動するまでの間、直前の行動から順に取り消せる。`
       : `1P は ${KEYS.p1.undo}、2P は ${KEYS.p2.undo}。敵が次に行動するまでの間、自分の直前の行動を取り消せる（相方がそのあとに行動していたら不可）。${TURN ? 'ターン終了も、相方が押す前なら取り消せる。' : ''}`],
-    ['弾丸（ルスカー）', `再型で弾倉に1発ずつ装填（最大5）。${k1.stock} で一番上の弾を撃って敵に5ダメージ（コスト${CARDS.bullet.cost}）。ラティシアの星霊の加護で、次弾に崩壊・抵抗・特攻を付けられる。撃った弾は加護を残したまま捨て札に行き、いずれ手札に来る（手札からも撃てる）。`],
-    ['アルカナ（ラティシア）', `占星統治1枚で魔法陣に2つ補填（最大5。v0.6 までは1つ）。${k2.stock} で番号順に「発動待ち」にする（コスト${CARDS.bullet.cost}）。発動待ちのアルカナは、敵が使うカードに5ダメージ。ルスカーの運命超過で付けた属性がカードの種類と合うと+5。カードの HP が0になると破壊され、その行動も止まる。敵が行動するたびに、発動待ちのアルカナが番号の若い順に1つだけ当たって捨て札に行く。`],
+    ['弾丸（ルスカー）', `再型で弾倉に1発装填（最大5）。手札に来た弾丸もコスト${CARDS.bullet.cost}で装填できる。${k1.stock} で一番上の弾を撃って敵に5ダメージ（コスト${CARDS.bullet.fireCost}）。ラティシアの星霊の加護（崩壊・抵抗・特攻）は弾倉の弾すべてに付く。撃った弾は加護を残したまま捨て札に行き、手札に来たらまた0コストで装填できる。崩壊・抵抗は撃つたびに積み上がらず、その弾の重ねがけ数で上書き。`],
+    ['アルカナ（ラティシア）', `占星統治1枚で魔法陣に2つ補填（最大5）。手札に来たアルカナもコスト${CARDS.arcana.cost}で充填できる。${k2.stock} で番号順に「発動待ち」にする（1つコスト${CARDS.arcana.fireCost}）。敵が行動すると、発動待ちのアルカナがすべて一斉に、敵が使うカードに5ダメージずつ当たって捨て札に行く。ルスカーの運命超過の属性は魔法陣のアルカナすべてに付き、カードの種類と合うと+5。カードの HP が0になると破壊され、その行動も止まる。`],
     ['アイテム（仮）', `${ITEM_KEYS.join('／')} キーで使う。各1戦に1回、行動値を消費しない。闘志の香＝ルスカーの次の攻撃+6、守りの護符＝2人とも防御+6、魔力の結晶＝2人ともコスト+${ITEMS[2].fx.costAll}。${SOLO ? '' : '2人のどちらが押してもよい（取り消し不可）。'}`],
     ['パリィ', `パリィカードを使うと「構え」になり、次の敵の攻撃カードでバーが出る。中央で止めるほど防御値が大きく、ピンクの範囲なら成功効果も発動。${SOLO ? 'バーは1本で、止めた位置が構えている全員に効く。' : '「全員でパリィ」のカードを構えていると2人ともバーに参加する。'}`],
     ['敵', `HP が半分を切ると激昂し、${TURN ? `1ターンに${RULES.turn.frenzyEnemyActs}回行動する` : `行動値が${RULES.frenzyActionValue}になる`}。防御値は HP より先に削られる盾で、使い切らなかった分は溜まっていく。`],
@@ -843,9 +843,10 @@ const iconOf = (card) => (card.type === 'load' ? `${card.owner === 'p1' ? 'bulle
 function cardText(card) {
   if (card.type === 'bullet') {
     const boons = card.boons.map((b) => ENCHANT[b].name);
-    return `敵に${bulletDamage(card)}ダメージ${boons.length ? `
-加護：${boons.join('・')}` : ''}
-（手札からも撃てる）`;
+    return `弾倉に装填
+撃つとき（コスト${card.fireCost}）
+敵に${bulletDamage(card)}ダメージ${boons.length ? `
+加護：${boons.join('・')}` : ''}`;
   }
   if (card.type === 'arcana' && card.aspect) return `${card.text}
 属性：${KIND_LABEL[card.aspect]}（合えば+${RULES.arcanaAttrBonus}）`;
@@ -1658,8 +1659,8 @@ function drawStockSlot(ctx, w, h, pid, p, active) {
   ctx.restore();
   const k = keysOf(pid).stock;
   const label = pid === 'p1'
-    ? (p.stock.length ? `${k} 撃つ・${bulletDamage(p.stock.at(-1).card)}` : `${k} 撃つ`)
-    : `${k} 発動待ち`;
+    ? (p.stock.length ? `${k} 撃つ(${CARDS.bullet.fireCost})・${bulletDamage(p.stock.at(-1).card)}` : `${k} 撃つ(${CARDS.bullet.fireCost})`)
+    : `${k} 発動待ち(${CARDS.arcana.fireCost})`;
   ctx.font = font(13);
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -1908,25 +1909,6 @@ function soloBox(ctx, x, y) {
   });
 }
 
-// モードの切り替え（一人／二人）
-function drawModeTabs(ctx, w, y, solo) {
-  [['一人で遊ぶ', true], ['二人で遊ぶ', false]].forEach(([text, s], i) => {
-    const x = w / 2 + (i === 0 ? -250 : 10);
-    const on = s === solo;
-    rr(ctx, x, y, 240, 56, 28);
-    ctx.fillStyle = on ? C.gold : 'rgba(255,255,255,0.06)';
-    ctx.fill();
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = on ? C.gold : 'rgba(255,255,255,0.35)';
-    ctx.stroke();
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.font = font(26);
-    ctx.fillStyle = on ? '#1a1408' : 'rgba(255,255,255,0.7)';
-    ctx.fillText(text, x + 120, y + 29);
-  });
-}
-
 function drawTitle(ctx, w, h, ready) {
   ctx.fillStyle = 'rgba(8, 14, 18, 0.8)';
   ctx.fillRect(0, 0, w, h);
@@ -1938,11 +1920,11 @@ function drawTitle(ctx, w, h, ready) {
   ctx.fillText('BATTLE MOCK', w / 2, 330);
   ctx.font = font(30, 500);
   ctx.fillStyle = '#b9d3d8';
-  ctx.fillText('一人＝行動値制　二人＝ターン制　戦闘モック v0.34', w / 2, 398);
+  ctx.fillText('二人モード（ターン制）　戦闘モック v0.35', w / 2, 398);
   ctx.font = font(22, 500);
   ctx.fillStyle = '#93abb1';
-  ctx.fillText('A / D または ← / → でモードを切り替え', w / 2, 440);
-  drawModeTabs(ctx, w, 476, SOLO);
+  // v0.35（2026-11-06 会議）: マルチを優先し、一人モードの更新は v0.34 で止める
+  ctx.fillText('一人モードは v0.34 で更新停止（URL に ?solo を付けると v0.34 の一人モードが開く）', w / 2, 450);
   let bottom;
   if (SOLO) {
     bottom = soloBox(ctx, w / 2 - 310, 552);
@@ -1977,13 +1959,9 @@ function drawResult(ctx, w, h, info, ready) {
   ctx.font = font(26, 500);
   ctx.fillStyle = '#b9d3d8';
   ctx.fillText(`${info.solo ? `一人モード（${info.turn ? 'ターン制' : '行動値制'}・${info.split ? '山札キャラ別' : '山札まぜる'}）` : '二人モード'}　${NAME.p1} HP ${info.hp1}　／　${NAME.p2} HP ${info.hp2}`, w / 2, 580);
-  drawModeTabs(ctx, w, 660, SOLO);
   ctx.font = font(30);
   ctx.fillStyle = '#ffffff';
   ctx.fillText(SOLO ? 'SPACE または ENTER でもう一度' : `1P：SPACE ${ready.p1 ? '✓' : '　'}　　2P：ENTER ${ready.p2 ? '✓' : '　'}　　でもう一度`, w / 2, 780);
-  ctx.font = font(20, 500);
-  ctx.fillStyle = '#8fa7ad';
-  ctx.fillText('A / D または ← / → でモードを切り替え', w / 2, 830);
 }
 
 function drawAsk(ctx, w, h, sel) {
@@ -2826,9 +2804,21 @@ export class View {
         this.drawStocks();
         this.refreshHands();
         const sp = stockPoint(e.pid);
-        this.ring(sp.x, sp.top, e.ench ? ENCH_COL[e.ench] : e.attr ? KIND_COL[e.attr] : e.lit ? '#ffe9a8' : PLIGHT[e.pid]);
-        if (e.ench) this.popText(sp.x + (e.pid === 'p1' ? 90 : -90), sp.top - 70, `次弾に${ENCHANT[e.ench].name}`, '#ffe48a', 30);
-        if (e.attr) this.popText(sp.x + (e.pid === 'p1' ? 90 : -90), sp.top - 70, `${KIND_LABEL[e.attr]}属性`, '#ffe48a', 30);
+        const col = e.ench ? ENCH_COL[e.ench] : e.attr ? KIND_COL[e.attr] : e.lit ? '#ffe9a8' : PLIGHT[e.pid];
+        this.ring(sp.x, sp.top, col);
+        // v0.35: 加護・属性は中身すべてに付くので、入っている粒の1つずつにも輪を出す
+        if (e.ench || e.attr) {
+          const n = this.game.players[e.pid].stock.length;
+          (async () => {
+            for (let i = 0; i < n; i++) {
+              const nd = stockNode(e.pid, i);
+              this.ring(nd.x, nd.top, col, 0.35);
+              await this.wait(70);
+            }
+          })();
+        }
+        const label = e.ench ? `全${e.count}発に${ENCHANT[e.ench].name}` : `全${e.count}つに${KIND_LABEL[e.attr]}属性`;
+        if (e.ench || e.attr) this.popText(sp.x + (e.pid === 'p1' ? 110 : -110), sp.top - 70, label, '#ffe48a', 30);
         if (e.lit) this.popText(sp.x + (e.pid === 'p1' ? 90 : -90), sp.top - 70, '発動待ち', '#ffe9a8', 30);
         await this.wait(120);
         return;
@@ -2844,6 +2834,15 @@ export class View {
         this.drawStocks();
         await this.shotFx(e);
         return;
+      case 'arcanaVolley': {
+        // v0.35: 発動待ちのアルカナが一斉に当たる
+        this.drawStocks();
+        const sp = stockPoint('p2');
+        this.ring(sp.x, sp.top, '#ffe9a8', 1.4);
+        this.popText(REVEAL.x, REVEAL.top + 200, `アルカナ ×${e.n} 一斉発動！`, C.gold, 46);
+        await this.wait(260);
+        return;
+      }
       case 'arcanaHit':
         await this.arcanaFx(e);
         return;
@@ -2917,12 +2916,12 @@ export class View {
     this.tween(p.mesh.material, { opacity: 0 }, 380, 'in', 620).then(() => disposeMesh(p.mesh));
   }
 
-  ring(x, top, color) {
+  ring(x, top, color, size = 1) {
     const p = canvasPlane(220, 220, (ctx, w, h) => drawRing(ctx, w, h, color), { layer: L.fx });
     at(p.mesh, x, top);
-    p.mesh.scale.set(0.3, 0.3, 1);
+    p.mesh.scale.set(0.3 * size, 0.3 * size, 1);
     this.scene.add(p.mesh);
-    this.tween(p.mesh.scale, { x: 1.3, y: 1.3 }, 420, 'out');
+    this.tween(p.mesh.scale, { x: 1.3 * size, y: 1.3 * size }, 420, 'out');
     this.tween(p.mesh.material, { opacity: 0 }, 420, 'in').then(() => disposeMesh(p.mesh));
   }
 
@@ -3057,8 +3056,8 @@ export class View {
   }
 
   cardDest(pid, card) {
-    if (card.type === 'attack' || card.type === 'bullet') return this.targetPoint('enemy');
-    if (card.type === 'load' || card.type === 'arcana') return stockPoint(pid);
+    if (card.type === 'attack') return this.targetPoint('enemy');
+    if (card.type === 'load' || card.type === 'arcana' || card.type === 'bullet') return stockPoint(pid);
     if (card.type === 'enchant') return stockPoint(card.ench ? 'p1' : 'p2');
     return this.targetPoint(pid);
   }

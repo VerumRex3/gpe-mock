@@ -39,9 +39,10 @@ export const RULES = {
     // 行動値制とは1ターンの手数が違うので、敵の HP と攻撃はターン制用に別に持つ
     // v0.12: 手札5枚・コストが毎ターン増える分、v0.11（HP140・+2）より敵を硬く強くした
     // v0.27: 使うたびに引くようにして手が増えたので、さらに硬く強く（HP190・+6・+6 から）。敵カードは柔らかめにして全破壊も残す
-    enemyHp: 320,
-    dmgBonus: 10, // 敵の攻撃カードのダメージに足す
-    cardHpBonus: 4, // 敵カードの HP に足す
+    // v0.35: 加護・属性が全弾／全アルカナに付き、アルカナが一斉に当たるようになって強くなったぶん、HP320・+10・+4 から上げた
+    enemyHp: 500,
+    dmgBonus: 16, // 敵の攻撃カードのダメージに足す
+    cardHpBonus: 8, // 敵カードの HP に足す
     // 一人モードのターン制だけ違う値にするもの（手札の配分が違うので、二人モードと同じ値では難しさがそろわない）
     // cardHpBonus は 2→3 でアルカナが1発余分に要るようになり、勝率が段差で下がる
     solo: { enemyHp: 110, dmgBonus: 3, cardHpBonus: 3 },
@@ -77,7 +78,8 @@ export const ENCHANT = {
 // v0.27〜v0.29 は 0 コスト以外を倍にしていたが、v0.30 で元に戻し、コストの上限・予算の方で調整する
 export const CARDS = {
   // ---- 1P ルスカー ----
-  bullet: { name: '弾丸', owner: 'p1', type: 'bullet', cost: 1, dmg: 5, text: '敵に5ダメージ\n（手札からも撃てる）' },
+  // v0.35（2026-11-06 会議）: 手札の弾丸・アルカナは 0 コストで弾倉・魔法陣に入れる（free）。撃つ・発動待ちにするのが fireCost
+  bullet: { name: '弾丸', owner: 'p1', type: 'bullet', cost: 0, fireCost: 1, free: true, dmg: 5, text: '弾倉に装填\n撃つとき（コスト1）\n敵に5ダメージ' },
   reload: {
     name: '再型', owner: 'p1', type: 'load', cost: 0, free: true, load: 1,
     text: '弾丸を1発装填\n行動値を消費しない',
@@ -86,15 +88,15 @@ export const CARDS = {
   rapid: { name: '速射', owner: 'p1', type: 'buff', cost: 1, fx: { rapid: 1 }, text: '次に弾丸を撃つとき\n次弾も続けて撃つ' },
   fateAttack: {
     name: '運命超過：攻撃', owner: 'p1', type: 'enchant', cost: 1, attr: 'attack',
-    text: 'アルカナに攻撃属性\n敵の攻撃カードに\nダメージ+5',
+    text: '魔法陣のアルカナ\nすべてに攻撃属性\n敵の攻撃カードに+5',
   },
   fateGuard: {
     name: '運命超過：防御', owner: 'p1', type: 'enchant', cost: 1, attr: 'guard',
-    text: 'アルカナに防御属性\n敵の防御カードに\nダメージ+5',
+    text: '魔法陣のアルカナ\nすべてに防御属性\n敵の防御カードに+5',
   },
   fateSpecial: {
     name: '運命超過：特殊', owner: 'p1', type: 'enchant', cost: 1, attr: 'special',
-    text: 'アルカナに特殊属性\n敵の特殊カードに\nダメージ+5',
+    text: '魔法陣のアルカナ\nすべてに特殊属性\n敵の特殊カードに+5',
   },
   focusA: { name: '集中', owner: 'p1', type: 'focus', cost: 0, fx: { selfCost: 2 }, text: '自分のコスト+2' },
   riposte: {
@@ -107,7 +109,7 @@ export const CARDS = {
   },
 
   // ---- 2P ラティシア ----
-  arcana: { name: 'アルカナ', owner: 'p2', type: 'arcana', cost: 1, dmg: 5, text: '魔法陣に置いて発動\n次に敵が使うカードに\n5ダメージ' },
+  arcana: { name: 'アルカナ', owner: 'p2', type: 'arcana', cost: 0, fireCost: 1, free: true, dmg: 5, text: '魔法陣に充填\n発動待ち（コスト1）で\n敵が使うカードに5' },
   astro: {
     name: '占星統治', owner: 'p2', type: 'load', cost: 1, free: true, load: 2,
     text: 'アルカナを2つ補填\n行動値を消費しない',
@@ -115,15 +117,15 @@ export const CARDS = {
   guardB: { name: '防御', owner: 'p2', type: 'guard', cost: 1, gain: 5, text: '防御値+5' },
   blessDecay: {
     name: '星霊の加護：崩壊', owner: 'p2', type: 'enchant', cost: 1, ench: 'decay',
-    text: '弾倉の次弾に崩壊\n命中後、次の敵の行動まで\n行動ごとに敵に3ダメージ',
+    text: '弾倉の弾すべてに崩壊\n命中後、次の敵の行動まで\n行動ごとに敵に3ダメージ',
   },
   blessResist: {
     name: '星霊の加護：抵抗', owner: 'p2', type: 'enchant', cost: 1, ench: 'resist',
-    text: '弾倉の次弾に抵抗\n命中で敵の次の攻撃\nダメージ半減',
+    text: '弾倉の弾すべてに抵抗\n命中で敵の次の攻撃\nダメージ半減',
   },
   blessPower: {
     name: '星霊の加護：特攻', owner: 'p2', type: 'enchant', cost: 1, ench: 'power',
-    text: '弾倉の次弾に特攻\n弾丸の攻撃力+3',
+    text: '弾倉の弾すべてに特攻\n弾丸の攻撃力+3',
   },
   focusB: { name: '集中', owner: 'p2', type: 'focus', cost: 0, fx: { selfCost: 2 }, text: '自分のコスト+2' },
   aegis: {

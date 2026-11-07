@@ -54,8 +54,13 @@ const cursor = { p1: 0, p2: 0, solo: 0 };
 const startReady = { p1: false, p2: false };
 // title / intro / player / ask / enemy / parry / ending / result
 let mode = 'title';
-// ?solo を付けると一人モードで始まる（タイトルで切り替えられる）
+// v0.35（2026-11-06 会議）: マルチを優先し、一人モードの更新は v0.34 で止める。?solo は v0.34 の一人モードへ送る
+// 一人モードのコードは残しているが、v0.35 のルール変更（弾丸・アルカナ・加護）は一人モードでは調整していない
 const params = new URLSearchParams(location.search);
+if (params.has('solo') && !params.has('debug')) {
+  const root = location.pathname.replace(/[^/]*$/, '').replace(/v\d+\.\d+\/$/, '');
+  location.replace(`${root}v0.34/${location.search}`);
+}
 let playMode = params.has('solo') ? 'solo' : 'duo';
 // 一人モードの山札の分け方。?deck=mixed / ?deck=split で指定でき、タイトルでも W / S で切り替えられる
 let soloDeck = ['mixed', 'split'].includes(params.get('deck')) ? params.get('deck') : RULES.soloDeck;
@@ -88,7 +93,8 @@ window.addEventListener('keydown', (e) => {
 
 function onAction(pid, act, arg) {
   if (mode === 'title' || mode === 'result') {
-    if (act === 'left' || act === 'right') return switchMode();
+    // v0.35: 一人モードは v0.34 で更新停止。タイトル・リザルトでの一人／二人の切り替え（A/D）は外した
+    if (act === 'left' || act === 'right') return;
     // 一人モードは W / S で山札の分け方を切り替える
     if (playMode === 'solo' && pid === 'p1' && (act === 'stock' || act === 'reroll')) return switchDeck();
     if (act !== 'use') return;
@@ -136,19 +142,6 @@ function askAction(pid, act, arg) {
   }
 }
 
-// タイトル・リザルトで一人／二人を切り替える。背景の盤面もそのモードの配置で作り直す
-function switchMode() {
-  playMode = playMode === 'solo' ? 'duo' : 'solo';
-  startReady.p1 = startReady.p2 = false;
-  if (mode === 'title') {
-    game = newGame();
-    view.bindGame(game, cursor);
-    view.showTitle(startReady);
-  } else {
-    view.setSolo(playMode === 'solo', soloDeck === 'split', playMode === 'solo' ? soloProgress === 'turn' : RULES.duoProgress === 'turn');
-    view.updateStartReady(startReady);
-  }
-}
 
 function switchDeck() {
   soloDeck = soloDeck === 'split' ? 'mixed' : 'split';

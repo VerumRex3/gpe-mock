@@ -158,10 +158,11 @@ export class Game {
     return this.alive(pid) && !(this.turnBased && this.ended[pid]);
   }
 
-  // 弾倉の次弾 / 魔法陣でまだ発動していない最初のアルカナ / 属性を付けられる最初のアルカナ
+  // 弾倉の次弾 / 魔法陣でまだ発動していない最初のアルカナ
   topBullet() { return this.players.p1.stock.at(-1) ?? null; }
   nextUnlit() { return this.players.p2.stock.find((s) => !s.lit) ?? null; }
-  attrTarget() { return this.players.p2.stock.find((s) => !s.card.aspect) ?? null; }
+  // 弾倉の弾丸を撃つ・アルカナを発動待ちにするコスト（v0.35 から、手札から弾倉・魔法陣に入れるのは 0 コスト）
+  fireCost(pid) { return CARDS[pid === 'p1' ? 'bullet' : 'arcana'].fireCost; }
 
   // ---------------- 味方の行動
 
@@ -171,9 +172,9 @@ export class Game {
     if (!this.alive(pid)) return 'down';
     if (card.cost > p.cost) return 'cost';
     if (card.load && p.stock.length >= RULES.stockMax) return 'full';
-    if (card.type === 'arcana' && p.stock.length >= RULES.stockMax) return 'full';
+    if ((card.type === 'arcana' || card.type === 'bullet') && p.stock.length >= RULES.stockMax) return 'full';
     if (card.ench && (!this.alive('p1') || !this.topBullet())) return 'noBullet';
-    if (card.attr && (!this.alive('p2') || !this.attrTarget())) return 'noArcana';
+    if (card.attr && (!this.alive('p2') || !this.players.p2.stock.length)) return 'noArcana';
     return null;
   }
 
@@ -204,13 +205,12 @@ export class Game {
   resolveCard(pid, card, ev) {
     const p = this.players[pid];
     switch (card.type) {
+      // v0.35: 手札の弾丸・アルカナは 0 コストで弾倉・魔法陣に入る（付いた加護・属性はそのまま）。v0.34 までは弾丸は手札から撃ち、
+      // アルカナはコスト1で発動待ちのまま置いていた
       case 'bullet':
-        this.fireBullet(card, ev);
-        this.fireRapid(ev);
-        return;
       case 'arcana':
-        p.stock.push({ card, lit: true });
-        ev.push({ type: 'stock', pid, lit: true }, log('アルカナ発動待ち'));
+        p.stock.push({ card, lit: false });
+        ev.push({ type: 'stock', pid, add: 1 }, log(pid === 'p1' ? '弾丸を装填' : 'アルカナを充填'));
         return;
       case 'load': {
         const n = Math.min(card.load, RULES.stockMax - p.stock.length);
@@ -219,12 +219,15 @@ export class Game {
         break;
       }
       case 'enchant':
+        // v0.35: 加護・属性は弾倉・魔法陣に入っているものすべてに付く（v0.34 までは次弾／属性のない最初の1つだけ）
         if (card.ench) {
-          this.topBullet().card.boons.push(card.ench);
-          ev.push({ type: 'stock', pid: 'p1', ench: card.ench }, log(`弾丸に${ENCHANT[card.ench].name}を付与`));
+          const stock = this.players.p1.stock;
+          for (const s of stock) s.card.boons.push(card.ench);
+          ev.push({ type: 'stock', pid: 'p1', ench: card.ench, count: stock.length }, log(`弾丸${stock.length}発に${ENCHANT[card.ench].name}を付与`));
         } else {
-          this.attrTarget().card.aspect = card.attr;
-          ev.push({ type: 'stock', pid: 'p2', attr: card.attr }, log(`アルカナに${KIND_LABEL[card.attr]}属性`));
+          const stock = this.players.p2.stock;
+          for (const s of stock) s.card.aspect = card.attr;
+          ev.push({ type: 'stock', pid: 'p2', attr: card.attr, count: stock.length }, log(`アルカナ${stock.length}つに${KIND_LABEL[card.attr]}属性`));
         }
         break;
       case 'guard':
@@ -246,7 +249,7 @@ export class Game {
   useStock(pid) {
     if (!this.canAct(pid)) return null;
     const p = this.players[pid];
-    const cost = CARDS[pid === 'p1' ? 'bullet' : 'arcana'].cost;
+    const cost = this.fireCost(pid);
     if (pid === 'p1' ? !p.stock.length : !this.nextUnlit()) return { error: pid === 'p1' ? 'noBullet' : 'noArcana' };
     if (p.cost < cost) return { error: 'cost' };
     this.saveUndo(pid);
@@ -279,12 +282,14 @@ export class Game {
     }
     const decay = card.boons.filter((x) => x === 'decay').length;
     const resist = card.boons.filter((x) => x === 'resist').length;
+    // v0.35: 加護が弾倉の全弾に付くようになったので、崩壊・抵抗は弾ごとに積み上げず、その弾の重ねがけ数で上書きする（大きい方を残す）
+    // 積み上げのままだと、崩壊の弾を続けて撃つほど行動ごとのダメージが増え、敵が数ターンで溶けた
     if (decay && e.hp > 0) {
-      e.decay += decay;
+      e.decay = Math.max(e.decay, decay);
       ev.push({ type: 'status', target: 'enemy', text: `崩壊×${e.decay}` });
     }
     if (resist && e.hp > 0) {
-      e.resist += resist;
+      e.resist = Math.max(e.resist, resist);
       ev.push({ type: 'status', target: 'enemy', text: `抵抗×${e.resist}` });
     }
     this.pile('p1').discard.push(card);
@@ -415,8 +420,8 @@ export class Game {
       if (this.holder(hid).hand.some((c) => c && !this.checkCard(this.solo ? c.owner : hid, c))) return true;
     }
     const { p1, p2 } = this.players;
-    if (this.canAct('p1') && p1.stock.length && p1.cost >= CARDS.bullet.cost) return true;
-    if (this.canAct('p2') && this.nextUnlit() && p2.cost >= CARDS.arcana.cost) return true;
+    if (this.canAct('p1') && p1.stock.length && p1.cost >= this.fireCost('p1')) return true;
+    if (this.canAct('p2') && this.nextUnlit() && p2.cost >= this.fireCost('p2')) return true;
     return false;
   }
 
@@ -578,23 +583,28 @@ export class Game {
     return this.enemy.resist ? Math.floor(base / 2) : base;
   }
 
-  // 敵の行動ごとに、発動待ちのアルカナが番号の若い順に1つだけ、敵の使ったカードに当たって捨て札に行く
-  // 残りのアルカナは魔法陣に残り、番号が1つずつ繰り上がる。HPが0になったカードは破壊され、その行動も止まる
+  // 敵の行動ごとに、発動待ちのアルカナがすべて（番号の若い順に）敵の使ったカードに当たり、そろって捨て札に行く
+  // （v0.6〜v0.34 は1つずつ。v0.35 で会議に合わせて一斉に）。発動待ちでないアルカナは魔法陣に残り、番号が繰り上がる
+  // HPが0になったカードは破壊され、その行動も止まる。破壊したあとのアルカナも当たったことにして捨て札へ
   arcanaStrike(slot) {
     const ev = [];
     const card = this.enemy.cards[slot];
     const p2 = this.players.p2;
-    const index = p2.stock.findIndex((s) => s.lit);
-    if (index < 0) return ev;
-    const [s] = p2.stock.splice(index, 1);
-    this.pile('p2').discard.push(s.card);
-    const match = s.card.aspect === card.kind;
-    const dmg = s.card.dmg + (match ? RULES.arcanaAttrBonus : 0);
-    card.hp = Math.max(0, card.hp - dmg);
-    ev.push({ type: 'arcanaHit', slot, amount: dmg, match, hp: card.hp, index });
-    if (card.hp === 0) {
-      card.broken = true;
-      ev.push({ type: 'broken', slot, card }, log(`「${card.name}」を破壊！`));
+    const lit = p2.stock.map((s, index) => ({ s, index })).filter((x) => x.s.lit);
+    if (!lit.length) return ev;
+    p2.stock = p2.stock.filter((s) => !s.lit);
+    if (lit.length >= 2) ev.push({ type: 'arcanaVolley', n: lit.length }, log(`アルカナ${lit.length}つ一斉発動`));
+    for (const { s, index } of lit) {
+      this.pile('p2').discard.push(s.card);
+      if (card.broken) continue;
+      const match = s.card.aspect === card.kind;
+      const dmg = s.card.dmg + (match ? RULES.arcanaAttrBonus : 0);
+      card.hp = Math.max(0, card.hp - dmg);
+      ev.push({ type: 'arcanaHit', slot, amount: dmg, match, hp: card.hp, index });
+      if (card.hp === 0) {
+        card.broken = true;
+        ev.push({ type: 'broken', slot, card }, log(`「${card.name}」を破壊！`));
+      }
     }
     this.checkOver(ev);
     return ev;
