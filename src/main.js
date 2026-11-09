@@ -277,7 +277,7 @@ async function startBattle() {
   view.setPhase('player');
 }
 
-// 敵の行動: カードを1枚選ぶ → 発動待ちのアルカナが当たる → 壊れなければパリィ → 効果
+// 敵の行動: カードを1枚選ぶ → パリィ → 効果 → 発動待ちのアルカナが当たる（v0.35 まではアルカナが先）
 async function enemyPhase() {
   do {
     await enemyAction();
@@ -301,9 +301,8 @@ async function enemyAction() {
     lastBanterKind = card.kind;
     await view.banter(card.kind);
   }
-  view.enqueue(game.arcanaStrike(slot));
-  await view.idle();
-  if (!card.broken && !game.over) {
+  // v0.36（2026-11-06 会議）: アルカナは敵カードの効果が出た後に当たる（v0.35 までは前に当たり、壊せばその行動も止まった）
+  if (!game.over) {
     if (card.kind === 'attack' && game.parryPids().length) {
       mode = 'parry';
       view.setPhase('parry');
@@ -319,6 +318,10 @@ async function enemyAction() {
     if (!game.over) {
       await view.enemyAct(card);
       view.enqueue(game.resolveEnemyCard(slot));
+      await view.idle();
+    }
+    if (!game.over) {
+      view.enqueue(game.arcanaStrike(slot));
       await view.idle();
     }
   }

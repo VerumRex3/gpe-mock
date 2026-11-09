@@ -106,14 +106,15 @@ function run(mode, sk) {
       enemyActs++;
       const slot = g.pickEnemySlot();
       const card = g.enemy.cards[slot];
-      g.arcanaStrike(slot);
-      if (!card.broken && !g.over) {
+      // v0.36: アルカナは敵カードの効果の後に当たる（main.js の enemyAction と同じ順）
+      if (!g.over) {
         if (card.kind === 'attack' && g.parryPids().length) {
           const pids = g.parryPids();
           const a = sk.parry();
           g.resolveParry(Object.fromEntries(pids.map((p) => [p, g.solo ? a : sk.parry()])));
         }
         if (!g.over) g.resolveEnemyCard(slot);
+        if (!g.over) g.arcanaStrike(slot);
       }
       if (!g.over) g.endEnemyAction();
     }
