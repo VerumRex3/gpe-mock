@@ -31,7 +31,7 @@ const PDARK = { p1: C.p1Dark, p2: C.p2Dark };
 const PLIGHT = { p1: C.p1Light, p2: C.p2Light };
 export const KEYS = {
   p1: { move: 'A / D', use: 'SPACE', stock: 'W', reroll: 'S', undo: '左Shift', end: 'E' },
-  p2: { move: '← / →', use: 'ENTER', stock: '↑', reroll: '↓', undo: 'BackSpace', end: '右Shift' },
+  p2: { move: '← / →', use: 'ENTER', stock: '↑', reroll: '↓', undo: 'BackSpace', end: '/' },
 };
 // 一人モードは1人で全部を操作する。弾丸とアルカナはキャラごとにキーを分ける
 const SOLO_KEY = { move: 'A / D', use: 'SPACE', reroll: 'S', undo: 'Shift', end: 'Q' };
@@ -1920,7 +1920,7 @@ function drawTitle(ctx, w, h, ready) {
   ctx.fillText('BATTLE MOCK', w / 2, 330);
   ctx.font = font(30, 500);
   ctx.fillStyle = '#b9d3d8';
-  ctx.fillText('二人モード（ターン制）　戦闘モック v0.36', w / 2, 398);
+  ctx.fillText('二人モード（ターン制）　戦闘モック v0.37', w / 2, 398);
   ctx.font = font(22, 500);
   ctx.fillStyle = '#93abb1';
   // v0.35（2026-11-06 会議）: マルチを優先し、一人モードの更新は v0.34 で止める

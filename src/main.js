@@ -18,7 +18,8 @@ const KEYMAP = {
   ArrowUp: ['p2', 'stock'],
   ArrowDown: ['p2', 'reroll'],
   Backspace: ['p2', 'undo'],
-  ShiftRight: ['p2', 'end'],
+  Slash: ['p2', 'end'],
+  NumpadDivide: ['p2', 'end'],
   Digit1: ['item', 'item', 0],
   Digit2: ['item', 'item', 1],
   Digit3: ['item', 'item', 2],
@@ -84,7 +85,9 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   const inBattle = mode !== 'title' && mode !== 'result';
-  const k = (inBattle && game.solo ? SOLO_KEYMAP : KEYMAP)[e.code];
+  const map = inBattle && game.solo ? SOLO_KEYMAP : KEYMAP;
+  // / はキー配列で code が変わることがあるので、文字でも拾う（v0.37 から 2P のターン終了）
+  const k = map[e.code] ?? (e.key === '/' ? map.Slash : undefined);
   if (!k) return;
   e.preventDefault();
   if (e.repeat || view.helpOpen) return;
