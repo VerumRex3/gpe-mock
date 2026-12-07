@@ -2,7 +2,7 @@
 // 画像素材は一切使わず、すべて Canvas 2D で描いたテクスチャを板ポリに貼っている
 import * as THREE from 'three';
 import { RULES, CARDS, ITEMS, TYPE_LABEL, KIND_LABEL, ENCHANT, BANTER } from './data.js';
-import { PIDS, LABEL, NAME, describeEnemyCard, grade, bulletDamage } from './game.js';
+import { PIDS, LABEL, NAME, describeEnemyCard, grade, buffText } from './game.js';
 
 export const W = 1920;
 export const H = 1080;
@@ -19,13 +19,13 @@ const C = {
   teal: '#177d94', tealDark: '#0b4756', tealLight: '#55b6cc',
   cream: '#f4eacf', ink: '#211c28', gold: '#ecbd42',
   attack: '#c4473b', parry: '#3b76c6', buff: '#3d9c5c', guard: '#4f7fa8', focus: '#1f8f9c',
-  bullet: '#b4532f', arcana: '#5a46b8', load: '#6b7a3a', enchant: '#c08a1e',
+  bullet: '#b4532f', arcana: '#5a46b8', load: '#6b7a3a', enchant: '#c08a1e', mend: '#2f8f7a',
   mana: '#66e4f3', block: '#86b8ff', heal: '#8cea9f',
 };
 // 敵カードの種類・運命超過の属性の色
 const KIND_COL = { attack: '#9b2c34', guard: '#2c5f9b', special: '#4e2c78' };
 // 星霊の加護の色
-const ENCH_COL = { decay: '#8f5bd6', resist: '#3fa8c9', power: '#e0663a' };
+const ENCH_COL = { amp: '#8f5bd6', resist: '#2f8fb3', power: '#d9562c' };
 const PCOL = { p1: C.p1, p2: C.p2 };
 const PDARK = { p1: C.p1Dark, p2: C.p2Dark };
 const PLIGHT = { p1: C.p1Light, p2: C.p2Light };
@@ -37,7 +37,7 @@ export const KEYS = {
 const SOLO_KEY = { move: 'A / D', use: 'SPACE', reroll: 'S', undo: 'Shift', end: 'Q' };
 const SOLO_KEYS = { solo: SOLO_KEY, p1: { ...SOLO_KEY, stock: 'W' }, p2: { ...SOLO_KEY, stock: 'E' } };
 const ITEM_KEYS = ['1', '2', '3'];
-const STOCK_ACT = { p1: '弾丸を撃つ', p2: 'アルカナ発動' };
+const STOCK_ACT = { p1: '弾丸を撃つ', p2: '陣を張る' };
 const SOLO_COL = '#ffe9a8';
 
 // 今のモード（bindGame で game.mode に合わせる）。描画関数がキー表記や配置を切り替えるのに使う
@@ -97,6 +97,12 @@ const REROLL = { p1: 803, p2: 1117, solo: 1700, top: 1005 };
 const COST_BOX = { duo: { p1: 803, p2: 1117, top: 880 }, solo: { p1: 1310, p2: 1310, top: 995 }, w: 110, h: 124 };
 // 地面と下の黒帯の境目
 const GROUND = { top: 699, bottom: 781 };
+// v0.38: 陣のマス（敵と味方の間に横に並べる。0 が味方側）。cy は陣の楕円の中心の高さ
+// w・h は1マスぶんの canvas（上の行に加護の札、その下に楕円。ey は canvas の中での楕円の中心）、rx・ry は楕円の大きさ
+const JIN = { cx: 1000, pitch: RULES.jin.slots > 3 ? 140 : 200, cy: 668, w: 200, h: 110, ey: 74, rx: RULES.jin.slots > 3 ? 62 : 82, ry: 26 };
+const jinX = (i) => JIN.cx + (i - (RULES.jin.slots - 1) / 2) * JIN.pitch;
+// 残り時間（状況の一言の右に秒数、下にバー）
+const CLOCK = { x: 1150, top: 168, bar: { x0: 510, x1: 1215, top: 201, h: 10 } };
 const MINI_W = 88;
 const MINI_H = 124;
 const GEAR = { x: 1872, top: 48 };
@@ -104,33 +110,25 @@ const GEAR = { x: 1872, top: 48 };
 function helpRows() {
   const k1 = keysOf('p1');
   const k2 = keysOf('p2');
+  // 一人モードは v0.34 で更新を止めた。この版のルール（陣・弱点・30秒）は二人モードだけ
+  if (SOLO) return [['一人モード', '一人モードは v0.34 で更新を止めています（URL に ?solo を付けると v0.34 の一人モードが開きます）。この版の新しいルール（陣・弱点・1ターン30秒）は二人モードだけです。']];
+  const t = RULES.turn;
+  const w = RULES.weak;
+  const j = RULES.jin;
   return [
     ['目的', '灯火の翼竜の HP を0にするか、上に並ぶ敵の攻撃カード（赤）をすべて破壊すれば勝ち。2人とも倒れたら負け。'],
-    SOLO
-      ? ['一人モード', `ルスカーとラティシアの2人を1人で操作する。${SPLIT ? '山札はキャラ別のままで、手札は左3枚がルスカー、右3枚がラティシア。使った枠はその持ち主の山札から引くので、いつも 3:3 になる。' : '2人のデッキは1つに混ざり、手札5枚から好きなカードを使う。'}カードの縁の色と名札が持ち主で、コストはその持ち主のメーターから払う。倒れたキャラのカードは使えない。`]
-      : ['二人モード', `1台のキーボードを2人で使い、それぞれ自分の手札${TURN ? RULES.turn.handSize : RULES.handSize}枚を操作する。`],
-    ['画面', '左右の端に丸いアイコンを縦に並べている（上から 弾丸／アルカナ・墓地・山札）。引き直しはアイテム欄の横。弾丸／アルカナのアイコンは、中の数字が弾倉・魔法陣の中身の数、周りの5つの粒が1つずつの中身（色は加護・属性、金色に光るのが発動待ち、白い三角が次に使われるもの）、左上の赤丸がコスト。墓地は捨て札で、墓石の帯の色が最後に捨てたカードの種類。'],
-    ...(TURN ? [
-      ['ターン', SOLO
-        ? `好きな順に、好きなだけカードを使える（制限時間なし）。カードは使ったその場で発動する。済んだら「ターン終了」（${SOLO_KEY.end}）で敵が1回行動し（激昂後は2回）、次のターンになる。`
-        : `2人とも好きな順に、好きなだけカードを使える（制限時間なし）。カードは使ったその場で発動する。自分の番が済んだら「ターン終了」（1P は ${KEYS.p1.end}、2P は ${KEYS.p2.end}）。2人とも押すと敵が1回行動し（激昂後は2回）、次のターンになる。`],
-      ['手札', `ターン開始時に残った手札を捨て、${SOLO ? `${RULES.turn.soloHandSize}枚${SPLIT ? '（ルスカーとラティシア半分ずつ）' : ''}` : `1人${RULES.turn.handSize}枚`}引く。使ったカードの枠はそのターンは空のまま。引き直しは1ターンに1回で、残っている枠だけ引き直す。`],
-      ['コスト', `手札のそばの「今／上限」。ターン開始時に戻る（使い残しは持ち越さない）。1ターン目は ${RULES.turn.cost}、以後毎ターン +${RULES.turn.costStep}${RULES.turn.costMax ? `（最大 ${RULES.turn.costMax}）` : ''}。${!SOLO && RULES.turn.refill ? 'カードを使うと、空いた枠にすぐ1枚引く。' : ''}`],
-    ] : [
-      ['行動値', `カードは使ったその場で発動する。カードを使うたびに敵の行動値が1減り、0になると敵が1枚使って行動値が元に戻る。再型・占星統治・アイテム・手札の引き直しは行動値を消費しない。引き直しはコストもかからないが、敵が次に行動するまでに1回だけ。出せるカードがなくなると、引き直すか（いいえなら敵の行動へ）を聞かれる。引き直しも使い終わっていれば、行動値が残っていても敵が行動する。`],
-      ['コスト', SOLO && RULES.soloCost.shared
-        ? `手札の右下の「今／上限」。2人で共有する（初期値 ${RULES.soloCost.start}、上限 ${RULES.soloCost.max}）。回復はかけら（½）単位で、半円がかけら1つ。直前と違うキャラのカードを使うと+${costText(RULES.costGain.partner)}（片方のキャラばかり使わないように）、敵が行動すると+${costText(RULES.costGain.enemy * 2)}。`
-        : `手札のそばの「今／上限」。初期値 ${RULES.startCost}、上限 ${RULES.costMax}。カードを使うと、相方のコストが${costText(RULES.costGain.partner)}回復する（行動値を消費しないカードを除く）。敵が行動すると2人とも+${costText(RULES.costGain.enemy)}。`],
-    ]),
-    ['掛け合い', `敵が動くとき、使うカードの種類（攻撃・防御・特殊）に合わせて2人が一言交わす（台詞は仮）。${TURN ? '' : '行動値制では、敵が前回と違う種類のカードを使ったときだけ。'}`],
-    ['取り消し', SOLO
-      ? `${SOLO_KEY.undo}。敵が次に行動するまでの間、直前の行動から順に取り消せる。`
-      : `1P は ${KEYS.p1.undo}、2P は ${KEYS.p2.undo}。敵が次に行動するまでの間、自分の直前の行動を取り消せる（相方がそのあとに行動していたら不可）。${TURN ? 'ターン終了も、相方が押す前なら取り消せる。' : ''}`],
-    ['弾丸（ルスカー）', `再型で弾倉に1発装填（最大5）。手札に来た弾丸もコスト${CARDS.bullet.cost}で装填できる。${k1.stock} で一番上の弾を撃って敵に5ダメージ（コスト${CARDS.bullet.fireCost}）。ラティシアの星霊の加護（崩壊・抵抗・特攻）は弾倉の弾すべてに付く。撃った弾は加護を残したまま捨て札に行き、手札に来たらまた0コストで装填できる。崩壊・抵抗は撃つたびに積み上がらず、その弾の重ねがけ数で上書き。`],
-    ['アルカナ（ラティシア）', `占星統治1枚で魔法陣に2つ補填（最大5）。手札に来たアルカナもコスト${CARDS.arcana.cost}で充填できる。${k2.stock} で番号順に「発動待ち」にする（1つコスト${CARDS.arcana.fireCost}）。敵がカードを使い終えると、発動待ちのアルカナがすべて一斉に、そのカードに5ダメージずつ当たって捨て札に行く。ルスカーの運命超過の属性は魔法陣のアルカナすべてに付き、カードの種類と合うと+5。カードの HP が0になると破壊され、次からそのカードは使われない。`],
-    ['アイテム（仮）', `${ITEM_KEYS.join('／')} キーで使う。各1戦に1回、行動値を消費しない。闘志の香＝ルスカーの次の攻撃+6、守りの護符＝2人とも防御+6、魔力の結晶＝2人ともコスト+${ITEMS[2].fx.costAll}。${SOLO ? '' : '2人のどちらが押してもよい（取り消し不可）。'}`],
-    ['パリィ', `パリィカードを使うと「構え」になり、次の敵の攻撃カードでバーが出る。中央で止めるほど防御値が大きく、ピンクの範囲なら成功効果も発動。${SOLO ? 'バーは1本で、止めた位置が構えている全員に効く。' : '「全員でパリィ」のカードを構えていると2人ともバーに参加する。'}`],
-    ['敵', `HP が半分を切ると激昂し、${TURN ? `1ターンに${RULES.turn.frenzyEnemyActs}回行動する` : `行動値が${RULES.frenzyActionValue}になる`}。防御値は HP より先に削られる盾で、使い切らなかった分は溜まっていく。`],
+    ['役割', 'ルスカー（1P）は敵の弱点を見張って弾丸を撃つ係。ラティシア（2P）は敵と味方の間のマスに「陣」を張り、加護を付けて世話をする係。'],
+    ['ターン', `1ターンは${t.timeLimitMs / 1000}秒。2人とも好きな順に、好きなだけカードを使える（使ったその場で発動）。2人とも「ターン終了」（1P ${KEYS.p1.end}、2P ${KEYS.p2.end}）を押すか時間が切れると、敵が${t.enemyActs}回行動して（激昂後は${t.frenzyEnemyActs}回）次のターンになる。敵の行動中は時間は進まない。`],
+    ['手札・コスト', `ターン開始時に手札を捨てて1人${t.handSize}枚引く。カードを使うと空いた枠にすぐ1枚引く。引き直しは1ターンに1回。コストはターン開始時に戻り、1ターン目は ${t.cost}、以後毎ターン +${t.costStep}（最大 ${t.costMax}）。`],
+    ['陣（ラティシア）', `占星統治で魔法陣にアルカナを2つ補填（最大${RULES.stockMax}）。${k2.stock} を押してマスを選ぶ（${k2.move} で選び、${k2.use} で決定、${k2.undo} でやめる）と、アルカナ1つ・コスト${CARDS.arcana.fireCost}でそのマスに陣を張る。陣の体力は${j.hp}。壊れた陣に使うと直り、減った陣に使うと全快する。`],
+    ['陣の守り', '敵の攻撃は、敵に近い陣（右）から順に受け止め、余りが次の陣、最後にキャラへ届く。陣だけで完全に防ぐと、敵が使ったカードに、受け止めた分のダメージが入る。カードの HP が0になると破壊され、次から使われない。'],
+    ['星霊の加護', `加護のカードを使ってマスを選ぶと、その陣に付く（1つの陣に${j.maxBuffs}つまで）。特攻＝上を通る弾丸の火力+3（重ねられる）、増幅＝火力×1.5、抵抗＝届いた敵の攻撃を半減。増幅と抵抗は1つの陣に1つまでで、1発・1回の攻撃につき1回だけ効く（増幅は一番敵側の陣、抵抗は最初に届いた陣）。陣が壊れると加護は効かなくなり、直すとまた効く。`],
+    ['弾丸（ルスカー）', `再型で弾倉に1発装填（最大${RULES.stockMax}）。${k1.stock} で撃つ（コスト${CARDS.bullet.fireCost}）。弾丸は陣の上を左から順に通り、加護を拾って強くなる（5 → +3 → +3 → ×1.5 ＝ 16）。撃った弾は取り消せない。`],
+    ['弱点', `ターン中、数秒おきに敵のどこかに弱点が出る。輪が縮む予兆（${w.cueMs / 1000}秒）のあと、${w.showMs / 1000}秒だけ光る。光っている間に撃つとクリティカルで、弾丸の火力が${RULES.crit.dmgMul}倍、陣の加護の効果も${RULES.crit.buffMul}倍（+3 → +6、×1.5 → ×2）。1回の弱点でクリティカルになるのは1発（速射の次弾は一緒に乗る）。`],
+    ['取り消し', `1P は ${KEYS.p1.undo}、2P は ${KEYS.p2.undo}。敵が行動するまで、自分の直前の行動を取り消せる（相方がそのあとに行動していたら不可）。時間は戻らない。`],
+    ['パリィ', 'パリィカードを使うと「構え」になり、次の敵の攻撃カードでバーが出る。中央で止めるほど防御値が大きく、ピンクの範囲なら成功効果も発動。防御値は、陣を抜けてきたダメージを HP より先に受ける。'],
+    ['アイテム（仮）', `${ITEM_KEYS.join('／')} キーで使う。各1戦に1回。闘志の香＝ルスカーの次の攻撃+6、守りの護符＝2人とも防御+6、魔力の結晶＝2人ともコスト+${ITEMS[2].fx.costAll}。`],
+    ['敵', `HP が半分を切ると激昂し、1ターンに${t.frenzyEnemyActs}回行動する。掛け合い（台詞は仮）はターンの最初の行動のときだけ。`],
   ];
 }
 
@@ -784,7 +782,7 @@ function drawIcon(ctx, type, cx, cy, s, color) {
 }
 
 // 弾丸（先端が上）。cx, cy が中心
-function drawBulletShape(ctx, cx, cy, s, boons = []) {
+function drawBulletShape(ctx, cx, cy, s) {
   ctx.save();
   ctx.translate(cx, cy);
   ctx.scale(s, s);
@@ -803,10 +801,6 @@ function drawBulletShape(ctx, cx, cy, s, boons = []) {
   ctx.fill();
   ctx.fillStyle = '#5b3c10';
   ctx.fillRect(-10, 18, 20, 4);
-  boons.slice(0, 3).forEach((b, i) => {
-    ctx.fillStyle = ENCH_COL[b];
-    ctx.fillRect(-9, 8 - i * 9, 18, 6);
-  });
   ctx.restore();
 }
 
@@ -837,21 +831,11 @@ function drawArcanaShape(ctx, cx, cy, s, color = '#ffffff', eye = '#1d1530') {
 }
 
 
-const iconOf = (card) => (card.type === 'load' ? `${card.owner === 'p1' ? 'bullet' : 'arcana'}+` : card.type);
+const iconOf = (card) => (card.type === 'load' ? `${card.owner === 'p1' ? 'bullet' : 'arcana'}+` : card.type === 'mend' ? 'arcana+' : card.type);
+// カードの色。星霊の加護は、陣に付く札と同じ色にする
+const colOf = (card) => (card.ench ? ENCH_COL[card.ench] : C[card.type]);
 
-// 弾丸・アルカナは付いた加護・属性を効果文に足す
-function cardText(card) {
-  if (card.type === 'bullet') {
-    const boons = card.boons.map((b) => ENCHANT[b].name);
-    return `弾倉に装填
-撃つとき（コスト${card.fireCost}）
-敵に${bulletDamage(card)}ダメージ${boons.length ? `
-加護：${boons.join('・')}` : ''}`;
-  }
-  if (card.type === 'arcana' && card.aspect) return `${card.text}
-属性：${KIND_LABEL[card.aspect]}（合えば+${RULES.arcanaAttrBonus}）`;
-  return card.text;
-}
+const cardText = (card) => card.text;
 
 export function drawCard(ctx, w, h, card, o) {
   if (!card) {
@@ -864,7 +848,7 @@ export function drawCard(ctx, w, h, card, o) {
     ctx.stroke();
     return;
   }
-  const typeCol = C[card.type];
+  const typeCol = colOf(card);
   // 白いカード
   rr(ctx, 2, 2, w - 4, h - 4, 12);
   ctx.fillStyle = '#ffffff';
@@ -949,7 +933,7 @@ export function drawCard(ctx, w, h, card, o) {
 
 // 場に並べる小さいカード。効果文は省き、名前と種別だけを読める大きさで出す
 function drawMiniCard(ctx, w, h, card) {
-  const typeCol = C[card.type];
+  const typeCol = colOf(card);
   rr(ctx, 1, 1, w - 2, h - 2, 9);
   ctx.fillStyle = PCOL[card.owner];
   ctx.fill();
@@ -1252,7 +1236,7 @@ function drawCharPanel(ctx, w, h, pid, d, p, game) {
 // 状況の一言（敵の行動中・パリィ中は赤）
 function drawPhasePill(ctx, w, h, phase) {
   const text = {
-    player: TURN ? (SOLO ? '「ターン終了」で敵が行動' : '2人とも「ターン終了」で敵が行動') : 'カードを使うたびに、敵の行動値 −1', enemy: '敵の行動', parry: 'パリィ！',
+    player: TURN ? (SOLO ? '「ターン終了」で敵が行動' : '2人とも「ターン終了」か時間切れで敵が行動') : 'カードを使うたびに、敵の行動値 −1', enemy: '敵の行動', parry: 'パリィ！',
   }[phase];
   if (!text) return;
   const calm = phase === 'player';
@@ -1345,8 +1329,6 @@ function drawEnemyName(ctx, w, h, e) {
   const chips = [];
   if (e.frenzy) chips.push(['激昂', '#c4473b']);
   if (e.strength) chips.push([`咆哮 攻撃+${e.strength}`, '#9b2c34']);
-  if (e.decay) chips.push([`崩壊×${e.decay}`, ENCH_COL.decay]);
-  if (e.resist) chips.push([`抵抗×${e.resist}`, ENCH_COL.resist]);
   ctx.font = font(14);
   const total = chips.reduce((a, [t]) => a + ctx.measureText(t).width + 22, 0);
   drawChips(ctx, chips, Math.max(0, (w - total) / 2), 48, w);
@@ -1592,7 +1574,7 @@ function drawGraveSlot(ctx, w, h, cards) {
 // 弾丸／アルカナ: 他のアイコンと見分けがつくよう、キャラの色の丸に弾・アルカナを白抜きで描き、
 // 周りを5つの粒の輪で囲む。粒が弾倉／魔法陣の中身で、ルスカーは加護の色、ラティシアは属性の色、発動待ちは金色に光る。
 // 白い三角が次に使われる粒。コストは v0.29 から手札のそばの COST_BOX に出す
-function drawStockSlot(ctx, w, h, pid, p, active) {
+function drawStockSlot(ctx, w, h, pid, p, active, shotDmg) {
   const { cx, cy, r } = SLOT;
   const n = RULES.stockMax;
   ctx.save();
@@ -1619,28 +1601,20 @@ function drawStockSlot(ctx, w, h, pid, p, active) {
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(String(p.stock.length), cx, cy + 2);
-  const next = pid === 'p1' ? p.stock.length - 1 : p.stock.findIndex((s) => s.lit);
+  // 次に使われるもの: 弾倉は一番上（最後）、魔法陣は先頭
+  const next = pid === 'p1' ? p.stock.length - 1 : p.stock.length ? 0 : -1;
   for (let i = 0; i < n; i++) {
     const st = p.stock[i];
     const [x, y] = slotNode(i, cx, cy);
-    let col = 'rgba(255,255,255,0.22)';
-    if (st && pid === 'p1') col = st.card.boons.length ? ENCH_COL[st.card.boons.at(-1)] : '#f1cf72';
-    if (st && pid === 'p2') col = st.card.aspect ? KIND_COL[st.card.aspect] : '#d9ccff';
-    ctx.save();
-    if (st?.lit) {
-      ctx.shadowColor = '#ffc94a';
-      ctx.shadowBlur = 12;
-    }
     ctx.beginPath();
     ctx.arc(x, y, st ? 8.5 : 6, 0, Math.PI * 2);
-    ctx.fillStyle = st?.lit && !st.card.aspect ? '#ffd86a' : col;
+    ctx.fillStyle = !st ? 'rgba(255,255,255,0.22)' : pid === 'p1' ? '#f1cf72' : '#d9ccff';
     ctx.fill();
     if (st) {
-      ctx.lineWidth = st.lit ? 3 : 2;
-      ctx.strokeStyle = st.lit ? '#ffd86a' : '#111111';
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = '#111111';
       ctx.stroke();
     }
-    ctx.restore();
     if (i === next) {
       const a = -Math.PI / 2 + (i * Math.PI * 2) / n;
       ctx.save();
@@ -1657,10 +1631,11 @@ function drawStockSlot(ctx, w, h, pid, p, active) {
     }
   }
   ctx.restore();
+  // 弾丸は、今の陣を通ったときのダメージ（クリティカルでないとき）を添える
   const k = keysOf(pid).stock;
   const label = pid === 'p1'
-    ? (p.stock.length ? `${k} 撃つ(${CARDS.bullet.fireCost})・${bulletDamage(p.stock.at(-1).card)}` : `${k} 撃つ(${CARDS.bullet.fireCost})`)
-    : `${k} 発動待ち(${CARDS.arcana.fireCost})`;
+    ? (shotDmg != null ? `${k} 撃つ(${CARDS.bullet.fireCost})・${shotDmg}` : `${k} 撃つ(${CARDS.bullet.fireCost})`)
+    : `${k} 陣を張る(${CARDS.arcana.fireCost})`;
   ctx.font = font(13);
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -1670,6 +1645,212 @@ function drawStockSlot(ctx, w, h, pid, p, active) {
   ctx.fill();
   ctx.fillStyle = '#ffffff';
   ctx.fillText(label, cx, SLOT.label + 1);
+}
+
+// ---- v0.38: 陣・弱点・残り時間
+
+// 加護の札に書く文字。同じ加護が重なっていれば、足した値にする（+3 が2つで +6）
+function buffChips(buffs) {
+  const groups = [];
+  for (const id of buffs) {
+    const g = groups.find((x) => x.id === id);
+    if (g) g.n++;
+    else groups.push({ id, n: 1 });
+  }
+  return groups.map(({ id, n }) => ({ id, text: ENCHANT[id].add ? `+${ENCHANT[id].add * n}` : buffText(id) }));
+}
+
+// 1マスぶん。j は陣（null なら空きマス）、sel はラティシアが選んでいるマスか
+function drawJin(ctx, w, h, j, sel) {
+  const cx = w / 2;
+  const cy = JIN.ey;
+  const alive = !!j && j.hp > 0;
+  const { rx, ry } = JIN;
+  const ellipse = (k = 1) => {
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, rx * k, ry * k, 0, 0, Math.PI * 2);
+  };
+  // 加護の札（上の行）。壊れた陣では効かないので灰色にする
+  if (j?.buffs.length) {
+    const chips = buffChips(j.buffs);
+    ctx.font = font(16);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const ws = chips.map((c) => ctx.measureText(c.text).width + 16);
+    let x = cx - (ws.reduce((a, b) => a + b, 0) + 4 * (chips.length - 1)) / 2;
+    chips.forEach((c, i) => {
+      rr(ctx, x, 6, ws[i], 26, 13);
+      ctx.fillStyle = alive ? ENCH_COL[c.id] : '#77777e';
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = alive ? '#ffffff' : '#b9b9c0';
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(c.text, x + ws[i] / 2, 20);
+      x += ws[i] + 4;
+    });
+  }
+  if (sel) {
+    ctx.save();
+    ctx.shadowColor = C.gold;
+    ctx.shadowBlur = 16;
+    ellipse(1.1);
+    ctx.lineWidth = 6;
+    ctx.strokeStyle = C.gold;
+    ctx.stroke();
+    ctx.restore();
+  }
+  if (alive) {
+    const g = ctx.createRadialGradient(cx, cy, 4, cx, cy, rx);
+    g.addColorStop(0, '#ffe2c4');
+    g.addColorStop(0.55, C.p2Light);
+    g.addColorStop(1, C.p2);
+    ellipse();
+    ctx.fillStyle = g;
+    ctx.fill();
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#ffffff';
+    ctx.stroke();
+    ellipse(0.72);
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = 'rgba(255,255,255,0.75)';
+    ctx.stroke();
+    // 魔法陣らしく、内側の輪に沿って小さな菱形を並べる
+    ctx.fillStyle = '#ffffff';
+    for (let i = 0; i < 6; i++) {
+      const a = (i * Math.PI) / 3 + 0.3;
+      const x = cx + Math.cos(a) * rx * 0.86;
+      const y = cy + Math.sin(a) * ry * 0.86;
+      ctx.beginPath();
+      ctx.moveTo(x, y - 4);
+      ctx.lineTo(x + 5, y);
+      ctx.lineTo(x, y + 4);
+      ctx.lineTo(x - 5, y);
+      ctx.closePath();
+      ctx.fill();
+    }
+  } else if (j) {
+    ellipse();
+    ctx.fillStyle = 'rgba(70, 68, 78, 0.62)';
+    ctx.fill();
+    ctx.lineWidth = 3;
+    ctx.setLineDash([10, 7]);
+    ctx.strokeStyle = '#3c3a44';
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = '#26242c';
+    ctx.beginPath();
+    ctx.moveTo(cx - rx * 0.55, cy - 9);
+    ctx.lineTo(cx - 12, cy + 3);
+    ctx.lineTo(cx + 6, cy - 7);
+    ctx.lineTo(cx + rx * 0.5, cy + 10);
+    ctx.stroke();
+  } else {
+    ellipse();
+    ctx.fillStyle = 'rgba(30, 26, 44, 0.16)';
+    ctx.fill();
+    ctx.lineWidth = 2.5;
+    ctx.setLineDash([8, 8]);
+    ctx.strokeStyle = 'rgba(40, 34, 60, 0.6)';
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  // 体力（陣の真ん中）
+  const text = alive ? `${j.hp}/${j.maxHp}` : j ? '破壊' : '';
+  if (text) {
+    ctx.font = font(alive ? 24 : 18);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = alive ? PDARK.p2 : '#1c1a22';
+    ctx.strokeText(text, cx, cy + 1);
+    ctx.fillStyle = alive ? '#ffffff' : '#cfcfd6';
+    ctx.fillText(text, cx, cy + 1);
+  }
+}
+
+// 弱点の予兆: 縮んでいく輪
+function drawWeakCue(ctx, w, h) {
+  // 明るい背景でも見えるよう、濃い縁の上に赤い破線を重ねる
+  ctx.setLineDash([30, 16]);
+  ctx.beginPath();
+  ctx.arc(w / 2, h / 2, w / 2 - 20, 0, Math.PI * 2);
+  ctx.lineWidth = 13;
+  ctx.strokeStyle = 'rgba(40, 10, 10, 0.85)';
+  ctx.stroke();
+  ctx.lineWidth = 7;
+  ctx.strokeStyle = '#ff5a3c';
+  ctx.stroke();
+}
+
+// 弱点: 赤い的と、四方に伸びる光
+function drawWeakMark(ctx, w, h) {
+  const cx = w / 2;
+  const cy = h / 2;
+  ctx.save();
+  ctx.shadowColor = '#ff5a3c';
+  ctx.shadowBlur = 22;
+  ctx.fillStyle = '#fff6d8';
+  ctx.beginPath();
+  for (let i = 0; i < 8; i++) {
+    const a = (i * Math.PI) / 4;
+    const r = i % 2 ? 22 : 74;
+    ctx.lineTo(cx + Math.cos(a) * r, cy + Math.sin(a) * r);
+  }
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+  ctx.beginPath();
+  ctx.arc(cx, cy, 34, 0, Math.PI * 2);
+  ctx.fillStyle = '#e02a24';
+  ctx.fill();
+  ctx.lineWidth = 5;
+  ctx.strokeStyle = '#ffffff';
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(cx, cy, 13, 0, Math.PI * 2);
+  ctx.fillStyle = '#ffffff';
+  ctx.fill();
+}
+
+// 残り時間の秒数
+function drawClock(ctx, w, h, sec, col) {
+  rr(ctx, 2, 4, w - 4, h - 8, (h - 8) / 2);
+  ctx.fillStyle = 'rgba(20, 22, 26, 0.82)';
+  ctx.fill();
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = col;
+  ctx.stroke();
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+  ctx.font = font(15);
+  ctx.fillStyle = '#cfd8dc';
+  ctx.fillText('残り', 16, h / 2 + 1);
+  ctx.textAlign = 'right';
+  ctx.font = font(32);
+  ctx.fillStyle = col;
+  ctx.fillText(String(sec), w - 34, h / 2 + 2);
+  ctx.font = font(15);
+  ctx.fillStyle = '#cfd8dc';
+  ctx.fillText('秒', w - 14, h / 2 + 5);
+}
+
+// マスを選んでいる間の、選んだマスを指す三角
+function drawAimArrow(ctx, w, h) {
+  ctx.shadowColor = 'rgba(0,0,0,0.5)';
+  ctx.shadowBlur = 6;
+  ctx.beginPath();
+  ctx.moveTo(w / 2, h - 4);
+  ctx.lineTo(6, 6);
+  ctx.lineTo(w - 6, 6);
+  ctx.closePath();
+  ctx.fillStyle = C.gold;
+  ctx.fill();
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = '#ffffff';
+  ctx.stroke();
 }
 
 // 弾丸／アルカナのアイコンの i 番目の粒の位置（0 が真上、時計回り）
@@ -1851,13 +2032,13 @@ function drawKeyBox(ctx, x, y, w, { title, col, light, rows, tagline, status, ok
 
 function roleBox(ctx, x, y, pid, ready) {
   const k = KEYS[pid];
-  return drawKeyBox(ctx, x, y, 460, {
+  return drawKeyBox(ctx, x, y, 480, {
     title: `${LABEL[pid]}  ${NAME[pid]}`, col: PCOL[pid], light: PLIGHT[pid],
     rows: [
-      [k.move, 'カード選択'], [k.use, 'カードを使う／パリィを止める'], [k.stock, pid === 'p1' ? '弾倉の弾丸を撃つ' : 'アルカナを発動待ちに'],
+      [k.move, 'カード選択'], [k.use, 'カードを使う／パリィを止める'], [k.stock, pid === 'p1' ? '弾丸を撃つ（弱点が光った瞬間に）' : 'アルカナで陣を張る／直す'],
       [k.reroll, TURN ? '手札を引き直す（1ターン1回）' : '手札を引き直す'], [k.undo, '直前の行動を取り消す'], ...(TURN ? [[k.end, 'ターン終了']] : []),
     ],
-    tagline: pid === 'p1' ? '弾丸で翼竜の HP を削る' : 'アルカナで翼竜のカードを壊す',
+    tagline: pid === 'p1' ? '弱点を見張って、弾丸を撃ち込む' : '陣を張って守り、加護で弾丸を強くする',
     status: ready ? '準備OK ✓' : `${k.use} で準備`, ok: ready,
   });
 }
@@ -1920,7 +2101,7 @@ function drawTitle(ctx, w, h, ready) {
   ctx.fillText('BATTLE MOCK', w / 2, 330);
   ctx.font = font(30, 500);
   ctx.fillStyle = '#b9d3d8';
-  ctx.fillText('二人モード（ターン制）　戦闘モック v0.37', w / 2, 398);
+  ctx.fillText('二人モード（ターン制・1ターン30秒）　戦闘モック v0.38', w / 2, 398);
   ctx.font = font(22, 500);
   ctx.fillStyle = '#93abb1';
   // v0.35（2026-11-06 会議）: マルチを優先し、一人モードの更新は v0.34 で止める
@@ -1931,8 +2112,8 @@ function drawTitle(ctx, w, h, ready) {
     drawDeckTabs(ctx, w, bottom + 16);
     bottom += 78;
   } else {
-    bottom = roleBox(ctx, w / 2 - 490, 560, 'p1', ready.p1);
-    roleBox(ctx, w / 2 + 30, 560, 'p2', ready.p2);
+    bottom = roleBox(ctx, w / 2 - 500, 560, 'p1', ready.p1);
+    roleBox(ctx, w / 2 + 20, 560, 'p2', ready.p2);
   }
   ctx.textAlign = 'center';
   ctx.font = font(30);
@@ -2010,40 +2191,40 @@ function drawHelp(ctx, w, h) {
   ctx.textAlign = 'left';
   ctx.fillStyle = '#ffffff';
   ctx.font = font(44);
-  ctx.fillText(`ルールと操作（${SOLO ? '一人' : '二人'}モード）`, 220, 120);
+  ctx.fillText(`ルールと操作（${SOLO ? '一人' : '二人'}モード）`, 180, 116);
   ctx.font = font(20, 500);
   ctx.fillStyle = '#8fa7ad';
-  ctx.fillText('H／ESC／クリックで閉じる', 1420, 120);
-  let y = 170;
+  ctx.fillText('H／ESC／クリックで閉じる', 1490, 116);
+  let y = 166;
   for (const [head, body] of helpRows()) {
-    ctx.font = font(22);
+    ctx.font = font(20);
     ctx.fillStyle = C.gold;
-    ctx.fillText(head, 220, y);
-    ctx.font = font(18, 500);
+    ctx.fillText(head, 180, y);
+    ctx.font = font(17, 500);
     ctx.fillStyle = '#e8eef0';
-    for (const line of wrapLines(ctx, body, 1180)) {
-      ctx.fillText(line, 530, y);
-      y += 25;
+    for (const line of wrapLines(ctx, body, 1300)) {
+      ctx.fillText(line, 420, y);
+      y += 23;
     }
-    y += 10;
+    y += 7;
   }
-  y += 6;
-  ctx.font = font(22);
+  y += 4;
+  ctx.font = font(20);
   ctx.fillStyle = C.gold;
-  ctx.fillText('操作', 220, y);
-  ctx.font = font(19, 500);
+  ctx.fillText('操作', 180, y);
+  ctx.font = font(17, 500);
   ctx.fillStyle = '#e8eef0';
   if (SOLO) {
     const k = SOLO_KEYS;
-    ctx.fillText(`${k.solo.move}：カード選択　${k.solo.use}：使う／パリィを止める　${k.p1.stock}：${STOCK_ACT.p1}　${k.p2.stock}：${STOCK_ACT.p2}　${k.solo.reroll}：引き直し　${k.solo.undo}：取り消し${TURN ? `　${k.solo.end}：ターン終了` : ''}　${ITEM_KEYS.join('・')}：アイテム`, 530, y);
+    ctx.fillText(`${k.solo.move}：カード選択　${k.solo.use}：使う／パリィを止める　${k.p1.stock}：${STOCK_ACT.p1}　${k.p2.stock}：${STOCK_ACT.p2}　${k.solo.reroll}：引き直し　${k.solo.undo}：取り消し${TURN ? `　${k.solo.end}：ターン終了` : ''}　${ITEM_KEYS.join('・')}：アイテム`, 420, y);
     return;
   }
   for (const pid of PIDS) {
     const k = KEYS[pid];
-    ctx.fillText(`${LABEL[pid]} ${NAME[pid]}　${k.move}：カード選択　${k.use}：使う／パリィを止める　${k.stock}：${STOCK_ACT[pid]}　${k.reroll}：引き直し　${k.undo}：取り消し${TURN ? `　${k.end}：ターン終了` : ''}`, 530, y);
-    y += 28;
+    ctx.fillText(`${LABEL[pid]} ${NAME[pid]}　${k.move}：カード選択　${k.use}：使う／パリィを止める　${k.stock}：${STOCK_ACT[pid]}　${k.reroll}：引き直し　${k.undo}：取り消し${TURN ? `　${k.end}：ターン終了` : ''}`, 420, y);
+    y += 24;
   }
-  ctx.fillText(`アイテム　${ITEM_KEYS.join('・')}（どちらが押してもよい）`, 530, y);
+  ctx.fillText(`アイテム　${ITEM_KEYS.join('・')}（どちらが押してもよい）`, 420, y);
 }
 
 // アイテム欄（各1回）。使ったものは暗くする
@@ -2105,6 +2286,10 @@ export class View {
     this.helpOpen = false;
     this.overlayState = null;
     this.reveal = null; // 敵が使っているカード { slot, card, dmg }
+    this.onFrame = null; // 毎フレーム呼ぶ（main.js が残り時間と弱点を進める）
+    this.aim = null; // ラティシアが選んでいるマス
+    this.jinDisp = []; // 陣の表示用の写し（演出に合わせて書き換える）
+    this.clockSec = null;
     window.addEventListener('resize', () => this.resize());
     this.resize();
   }
@@ -2199,6 +2384,7 @@ export class View {
     this.buildHeader();
     this.buildEnemy();
     this.buildCharacters();
+    this.buildField();
     this.buildPanels();
     this.buildHands();
     this.buildParry();
@@ -2301,6 +2487,48 @@ export class View {
       this.scene.add(panel.mesh);
       this.chars[pid] = { root, bob, sprite, panel, home: root.position.clone() };
     }
+  }
+
+  // v0.38: 陣のマス・弱点・残り時間・マス選びの目印
+  buildField() {
+    this.jinPlanes = [];
+    for (let i = 0; i < RULES.jin.slots; i++) {
+      const pl = canvasPlane(JIN.w, JIN.h, null, { layer: L.field, scale: Math.max(RES, 1.5) });
+      at(pl.mesh, jinX(i), JIN.cy - JIN.ey + JIN.h / 2);
+      pl.mesh.userData.home = pl.mesh.position.clone();
+      this.scene.add(pl.mesh);
+      this.jinPlanes.push(pl);
+    }
+    this.aimArrow = canvasPlane(44, 38, drawAimArrow, { layer: L.fx });
+    this.aimArrow.mesh.visible = false;
+    this.aimHint = canvasPlane(900, 44, null, { layer: L.fx });
+    at(this.aimHint.mesh, JIN.cx, 520);
+    this.aimHint.mesh.visible = false;
+    this.scene.add(this.aimArrow.mesh, this.aimHint.mesh);
+    this.weakCue = canvasPlane(240, 240, drawWeakCue, { layer: L.fx });
+    this.weakMark = canvasPlane(170, 170, drawWeakMark, { layer: L.fx + 1 });
+    this.weakCue.mesh.visible = this.weakMark.mesh.visible = false;
+    this.weakAt = { x: POS.enemy.x, top: POS.enemy.top };
+    this.scene.add(this.weakCue.mesh, this.weakMark.mesh);
+    // 残り時間: 秒数の札と、減っていくバー（バーは毎フレーム動くので、canvas ではなく板の伸び縮みで出す）
+    this.clockPlane = canvasPlane(140, 56, null, { layer: L.header + 2 });
+    at(this.clockPlane.mesh, CLOCK.x, CLOCK.top);
+    const bar = (color, opacity, layer) => {
+      const m = new THREE.Mesh(
+        new THREE.PlaneGeometry(1, CLOCK.bar.h),
+        new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthTest: false, depthWrite: false }),
+      );
+      m.renderOrder = layer;
+      return m;
+    };
+    this.clockBack = bar(0x14161a, 0.6, L.header + 1);
+    this.clockFill = bar(0x55b6cc, 1, L.header + 2);
+    const bw = CLOCK.bar.x1 - CLOCK.bar.x0;
+    at(this.clockBack, CLOCK.bar.x0 + bw / 2, CLOCK.bar.top);
+    this.clockBack.scale.x = bw + 6;
+    this.clockBack.scale.y = 1.6;
+    this.clockPlane.mesh.visible = this.clockBack.visible = this.clockFill.visible = false;
+    this.scene.add(this.clockPlane.mesh, this.clockBack, this.clockFill);
   }
 
   // 左右の端の丸アイコン（弾丸／アルカナ・墓地・山札・引き直し）と操作のヒント
@@ -2437,6 +2665,101 @@ export class View {
     if (this.game) for (const hid of this.game.handIds()) this.updateFan(hid, dt);
 
     if (this.parry?.active) this.updateParry(dt);
+    if (this.aim) this.aimArrow.mesh.position.y = H - 578 + Math.sin(t * 7) * 5;
+    this.onFrame?.(dt);
+  }
+
+  // ---------------- 残り時間・弱点・マス選び（v0.38）
+
+  // left が null なら隠す
+  setClock(left, total) {
+    const show = left != null;
+    this.clockPlane.mesh.visible = this.clockBack.visible = this.clockFill.visible = show;
+    if (!show) {
+      this.clockSec = null;
+      return;
+    }
+    const sec = Math.ceil(left / 1000);
+    const hex = sec <= 5 ? 0xe8463c : sec <= 10 ? 0xf0a13a : 0x55b6cc;
+    const bw = CLOCK.bar.x1 - CLOCK.bar.x0;
+    const f = Math.max(0.0001, Math.min(1, left / total));
+    this.clockFill.scale.x = bw * f;
+    at(this.clockFill, CLOCK.bar.x0 + (bw * f) / 2, CLOCK.bar.top);
+    this.clockFill.material.color.setHex(hex);
+    if (sec === this.clockSec) return;
+    this.clockSec = sec;
+    this.clockPlane.draw((ctx, w, h) => drawClock(ctx, w, h, sec, `#${hex.toString(16).padStart(6, '0')}`));
+    // 残り 5 秒からは1秒ごとに札を弾ませる
+    if (sec <= 5) {
+      const m = this.clockPlane.mesh;
+      this.killTweens(m.scale);
+      m.scale.set(1.25, 1.25, 1);
+      this.tween(m.scale, { x: 1, y: 1 }, 220, 'out');
+    }
+  }
+
+  // 弱点。state: 'cue' = 予兆（輪が縮む）/ 'show' = 見えている / それ以外 = 出ていない。k はその状態の進み具合 0..1
+  // pos は敵の体のどこか（-1..1）。位置は見た目だけ
+  setWeak(state, k, pos) {
+    const cue = this.weakCue.mesh;
+    const mark = this.weakMark.mesh;
+    cue.visible = state === 'cue';
+    mark.visible = state === 'show';
+    if (!cue.visible && !mark.visible) return;
+    const x = POS.enemy.x - 15 + pos.x * 85;
+    const top = POS.enemy.top - 5 + pos.y * 75;
+    this.weakAt = { x, top };
+    at(cue, x, top);
+    at(mark, x, top);
+    if (cue.visible) {
+      const sc = 1.7 - 1.25 * k;
+      cue.scale.set(sc, sc, 1);
+      cue.rotation.z = k * 1.6;
+      cue.material.opacity = 0.3 + 0.7 * k;
+    } else {
+      const sc = 1.25 - 0.25 * Math.min(1, k * 3);
+      mark.scale.set(sc, sc, 1);
+    }
+  }
+
+  // 弱点を撃ち抜いた
+  weakHit() {
+    this.weakCue.mesh.visible = this.weakMark.mesh.visible = false;
+    this.flash('#fff0c0', 0.3);
+    this.ring(this.weakAt.x, this.weakAt.top, C.gold, 1.5);
+    this.ring(this.weakAt.x, this.weakAt.top, '#ffffff', 0.8);
+  }
+
+  // ラティシアのマス選び。a = { kind: 'arcana' | 'bless', slot, id } か null
+  setAim(a) {
+    this.aim = a;
+    this.aimArrow.mesh.visible = this.aimHint.mesh.visible = !!a;
+    if (this.game) this.drawJins();
+    if (!a) return;
+    at(this.aimArrow.mesh, jinX(a.slot), 578);
+    const g = this.game;
+    const j = g.jins[a.slot];
+    const err = a.kind === 'arcana' ? g.checkJin(a.slot) : g.checkBless(a.slot, a.id);
+    const what = err ? DENY[err]
+      : a.kind === 'bless' ? `「${ENCHANT[a.id].name}」を付ける` : !j ? '陣を張る' : j.hp === 0 ? '壊れた陣を直す' : '陣を全快にする';
+    const k = KEYS.p2;
+    const text = `マス${a.slot + 1}：${what}　　${k.move} 選ぶ　${k.use} 決定　${k.undo} やめる`;
+    this.aimHint.draw((ctx, w, h) => drawPill(ctx, w, h, text, { bg: err ? 'rgba(120, 30, 34, 0.92)' : 'rgba(70, 36, 12, 0.92)', size: 21 }));
+  }
+
+  drawJins() {
+    this.jinPlanes.forEach((pl, i) => pl.draw((ctx, w, h) => drawJin(ctx, w, h, this.jinDisp[i], this.aim?.slot === i)));
+  }
+
+  jinPoint(i) {
+    return { x: jinX(i), top: JIN.cy };
+  }
+
+  denyJin(slot, err) {
+    const p = this.jinPoint(slot);
+    this.popText(p.x, p.top - 70, DENY[err] ?? '使えない', '#ff8a8a', 30);
+    const m = this.jinPlanes[slot].mesh;
+    this.shake(m, m.userData.home, 8);
   }
 
   // 扇: 各枠の位置 u を並べ、選んでいるカードの方へ扇を向ける。d は真上からどれだけ離れているか
@@ -2524,6 +2847,9 @@ export class View {
     this.cursor = cursor;
     this.logLines = [];
     this.reveal = null;
+    this.aim = null;
+    this.aimArrow.mesh.visible = this.aimHint.mesh.visible = false;
+    this.setWeak('idle', 0, { x: 0, y: 0 });
     this.syncDisp();
     this.applyMode();
     for (const pid of PIDS) {
@@ -2592,6 +2918,7 @@ export class View {
       p2: { hp: g.players.p2.hp, block: g.players.p2.block },
       enemy: { hp: g.enemy.hp, block: g.enemy.block },
     };
+    this.jinDisp = g.jins.map((_, i) => g.jinSnap(i));
   }
 
   setPhase(phase) {
@@ -2606,6 +2933,7 @@ export class View {
     for (const pid of PIDS) this.drawCharPanel(pid);
     this.drawEnemyPanel();
     this.drawStocks();
+    this.drawJins();
     this.drawAction();
     this.drawItemPlane();
     this.roundPlane.draw((ctx, w, h) => drawRound(ctx, w, h, this.game.round));
@@ -2625,8 +2953,15 @@ export class View {
     const g = this.game;
     const active = this.phase === 'player';
     for (const pid of PIDS) {
-      this.stocks[pid].draw((ctx, w, h) => drawStockSlot(ctx, w, h, pid, g.players[pid], active && g.canAct(pid)));
+      this.stocks[pid].draw((ctx, w, h) => drawStockSlot(ctx, w, h, pid, g.players[pid], active && g.canAct(pid), this.shotPreview()));
     }
+  }
+
+  // 次弾を今撃ったときのダメージ（クリティカルでないとき）。弾倉が空なら null
+  shotPreview() {
+    const g = this.game;
+    const top = g.topBullet();
+    return top ? g.shotDamage(top.card).dmg + g.players.p1.nextBonus : null;
   }
 
   drawEnemySlot(i) {
@@ -2654,7 +2989,7 @@ export class View {
           owner: g.solo,
           tucked: !!s.isTucked,
         };
-        const key = `${card?.uid}|${card?.boons.length}|${card?.aspect}|${o.affordable}|${o.costOk}|${o.inactive}|${o.owner}|${o.tucked}`;
+        const key = `${card?.uid}|${o.affordable}|${o.costOk}|${o.inactive}|${o.owner}|${o.tucked}`;
         if (s.key === key) return;
         s.key = key;
         s.card.draw((ctx, w, h) => drawCard(ctx, w, h, card, o));
@@ -2670,7 +3005,7 @@ export class View {
     const pl = this.piles[pid];
     pl.deck.draw((ctx, w, h) => drawDeckSlot(ctx, w, h, pile.deck.length));
     pl.grave.draw((ctx, w, h) => drawGraveSlot(ctx, w, h, pile.discard));
-    this.stocks[pid].draw((ctx, w, h) => drawStockSlot(ctx, w, h, pid, p, this.phase === 'player' && this.game.canAct(pid)));
+    this.stocks[pid].draw((ctx, w, h) => drawStockSlot(ctx, w, h, pid, p, this.phase === 'player' && this.game.canAct(pid), this.shotPreview()));
     // 共有のときは p1 の枠に1つだけ（倒れていても、もう一人が生きていれば使える）
     const shared = !!this.game.pool;
     if (shared && pid === 'p2') return;
@@ -2755,8 +3090,9 @@ export class View {
         const p = this.targetPoint(e.target);
         if (e.blocked) this.popText(p.x - 90, p.top - 50, `防御 -${e.blocked}`, C.block, 28);
         const big = e.amount >= 20;
-        const col = e.dot ? '#d8b8ff' : e.amount > 0 ? '#ffffff' : '#9aa4b0';
-        this.popText(p.x + (Math.random() - 0.5) * 70, p.top, String(e.amount), col, big ? 84 : e.dot ? 48 : 60);
+        const col = e.crit ? C.gold : e.dot ? '#d8b8ff' : e.amount > 0 ? '#ffffff' : '#9aa4b0';
+        if (e.crit) this.popText(p.x, p.top - 95, 'CRITICAL!', C.gold, 46);
+        this.popText(p.x + (Math.random() - 0.5) * 70, p.top, String(e.amount), col, e.crit ? 96 : big ? 84 : e.dot ? 48 : 60);
         if (e.amount > 0) this.hitFx(e.target);
         await this.wait(e.target === 'enemy' ? 170 : 280);
         return;
@@ -2804,25 +3140,60 @@ export class View {
         this.drawStocks();
         this.refreshHands();
         const sp = stockPoint(e.pid);
-        const col = e.ench ? ENCH_COL[e.ench] : e.attr ? KIND_COL[e.attr] : e.lit ? '#ffe9a8' : PLIGHT[e.pid];
-        this.ring(sp.x, sp.top, col);
-        // v0.35: 加護・属性は中身すべてに付くので、入っている粒の1つずつにも輪を出す
-        if (e.ench || e.attr) {
-          const n = this.game.players[e.pid].stock.length;
-          (async () => {
-            for (let i = 0; i < n; i++) {
-              const nd = stockNode(e.pid, i);
-              this.ring(nd.x, nd.top, col, 0.35);
-              await this.wait(70);
-            }
-          })();
-        }
-        const label = e.ench ? `全${e.count}発に${ENCHANT[e.ench].name}` : `全${e.count}つに${KIND_LABEL[e.attr]}属性`;
-        if (e.ench || e.attr) this.popText(sp.x + (e.pid === 'p1' ? 110 : -110), sp.top - 70, label, '#ffe48a', 30);
-        if (e.lit) this.popText(sp.x + (e.pid === 'p1' ? 90 : -90), sp.top - 70, '発動待ち', '#ffe9a8', 30);
-        await this.wait(120);
+        this.ring(sp.x, sp.top, PLIGHT[e.pid]);
+        if (e.add) await this.wait(120);
         return;
       }
+      // ---- 陣（v0.38）。e.snap はその時点の陣の写し
+      case 'jin': {
+        this.jinDisp[e.slot] = e.snap;
+        this.drawJins();
+        const p = this.jinPoint(e.slot);
+        this.ring(p.x, p.top, PLIGHT.p2, 1.2);
+        this.popText(p.x, p.top - 60, { form: '陣を張った', repair: '修復', heal: '全快' }[e.kind], '#ffe0c0', 32);
+        const m = this.jinPlanes[e.slot].mesh;
+        this.killTweens(m.scale);
+        m.scale.set(1.3, 1.3, 1);
+        this.tween(m.scale, { x: 1, y: 1 }, 260, 'back');
+        await this.wait(150);
+        return;
+      }
+      case 'jinBuff': {
+        this.jinDisp[e.slot] = e.snap;
+        this.drawJins();
+        const p = this.jinPoint(e.slot);
+        this.ring(p.x, p.top, ENCH_COL[e.id], 1.1);
+        this.popText(p.x, p.top - 70, `${ENCHANT[e.id].name} ${buffText(e.id)}`, '#ffe48a', 32);
+        await this.wait(140);
+        return;
+      }
+      case 'jinHit': {
+        const p = this.jinPoint(e.slot);
+        if (e.half) {
+          this.popText(p.x, p.top - 110, '半減！', '#9be4ff', 36);
+          this.ring(p.x, p.top, ENCH_COL.resist, 1.3);
+          await this.wait(200);
+        }
+        this.jinDisp[e.slot] = e.snap;
+        this.drawJins();
+        this.popText(p.x + 30, p.top - 60, `-${e.amount}`, '#ffffff', 46);
+        const m = this.jinPlanes[e.slot].mesh;
+        this.shake(m, m.userData.home, 12);
+        if (e.broken) {
+          this.ring(p.x, p.top, '#ff7b6b', 1.4);
+          this.popText(p.x - 30, p.top - 20, '破壊', '#ff8a7a', 30);
+        }
+        await this.wait(e.broken ? 300 : 220);
+        return;
+      }
+      case 'guarded':
+        this.popText(JIN.cx, JIN.cy - 150, '完全防御！', C.gold, 58);
+        this.flash('#ffe9b0', 0.25);
+        await this.wait(320);
+        return;
+      case 'cardHit':
+        await this.cardHitFx(e);
+        return;
       case 'item': {
         this.drawItemPlane();
         const box = SOLO ? ITEM_BOX.solo : ITEM_BOX.duo;
@@ -2833,18 +3204,6 @@ export class View {
       case 'shot':
         this.drawStocks();
         await this.shotFx(e);
-        return;
-      case 'arcanaVolley': {
-        // v0.35: 発動待ちのアルカナが一斉に当たる
-        this.drawStocks();
-        const sp = stockPoint('p2');
-        this.ring(sp.x, sp.top, '#ffe9a8', 1.4);
-        this.popText(REVEAL.x, REVEAL.top + 200, `アルカナ ×${e.n} 一斉発動！`, C.gold, 46);
-        await this.wait(260);
-        return;
-      }
-      case 'arcanaHit':
-        await this.arcanaFx(e);
         return;
       case 'broken':
         this.drawEnemySlot(e.slot);
@@ -2891,7 +3250,7 @@ export class View {
         this.drawAction();
         this.drawStocks();
         this.refreshHands();
-        if (e.all) await this.banner('ターン終了', '翼竜が動く！', '#ff8f7a', 380);
+        if (e.all) await this.banner(e.timeUp ? '時間切れ' : 'ターン終了', '翼竜が動く！', '#ff8f7a', 380);
         return;
       case 'newTurn':
         this.drawAction();
@@ -2988,55 +3347,72 @@ export class View {
     b.mesh.visible = false;
   }
 
-  // 弾丸: 弾倉（またはルスカー）から翼竜へ飛ばす
+  // 弾丸: ルスカーから翼竜へ、陣の上を左から順に通って飛ぶ。加護の付いた陣の上で、拾った分と途中の値を出す
   async shotFx(e) {
-    // 弾倉から撃つときは、撃った弾のあったマス（今の弾の数＝その位置）から飛ぶ
-    const from = e.fromStock ? stockNode('p1', this.game.players.p1.stock.length) : this.targetPoint('p1');
+    const from = { x: POS.p1.x + 70, top: POS.p1.feet - 150 };
     const to = this.targetPoint('enemy');
-    const b = canvasPlane(70, 30, (ctx) => {
-      ctx.save();
-      ctx.translate(35, 15);
+    const topAt = (x) => from.top + ((to.top - from.top) * (x - from.x)) / (to.x - from.x);
+    const b = canvasPlane(90, 40, (ctx) => {
+      if (e.crit) {
+        ctx.shadowColor = '#ffd86a';
+        ctx.shadowBlur = 14;
+      }
+      ctx.translate(45, 20);
       ctx.rotate(Math.PI / 2);
-      drawBulletShape(ctx, 0, 0, 0.5, e.card.boons);
-      ctx.restore();
+      drawBulletShape(ctx, 0, 0, e.crit ? 0.62 : 0.5);
     }, { layer: L.fx + 2 });
     at(b.mesh, from.x, from.top);
     b.mesh.rotation.z = Math.atan2(from.top - to.top, to.x - from.x);
     this.scene.add(b.mesh);
-    if (!e.fromStock) this.lunge('p1', 30);
-    await this.tween(b.mesh.position, { x: to.x, y: H - to.top }, 200, 'in');
+    this.lunge('p1', 30);
+    let px = from.x;
+    const fly = (x, ease = 'linear') => {
+      const ms = Math.max(30, (x - px) * 0.2);
+      px = x;
+      return this.tween(b.mesh.position, { x, y: H - topAt(x) }, ms, ease);
+    };
+    const slots = [...new Set(e.steps.map((st) => st.slot))];
+    for (const slot of slots) {
+      const steps = e.steps.filter((st) => st.slot === slot);
+      const x = jinX(slot);
+      await fly(x);
+      const col = ENCH_COL[steps.at(-1).id];
+      this.ring(x, JIN.cy, col, 0.9);
+      this.ring(x, topAt(x), col, 0.5);
+      this.popText(x, topAt(x) - 62, `${steps.map((st) => st.text).join(' ')} ▶ ${steps.at(-1).value}`, e.crit ? C.gold : '#ffffff', e.crit ? 40 : 34);
+      await this.wait(90);
+    }
+    await fly(to.x, 'in');
     disposeMesh(b.mesh);
   }
 
-  // アルカナ: 魔法陣の位置から、敵が使っているカードへ飛ばす（当たったアルカナは魔法陣から抜けて番号が繰り上がる）
-  async arcanaFx(e) {
-    const node = stockNode('p2', e.index);
+  // 陣が完全に防いだとき: 陣から、敵が使っているカードへ光が飛んで、カードの HP を削る
+  async cardHitFx(e) {
     const a = canvasPlane(70, 70, (ctx) => drawArcanaShape(ctx, 35, 35, 1, '#fff3cf'), { layer: L.reveal + 2 });
-    at(a.mesh, node.x, node.top);
+    at(a.mesh, JIN.cx, JIN.cy);
     this.scene.add(a.mesh);
-    this.drawStocks();
-    await this.tween(a.mesh.position, { x: REVEAL.x, y: H - REVEAL.top }, 280, 'in');
+    await this.tween(a.mesh.position, { x: REVEAL.x, y: H - REVEAL.top }, 300, 'in');
     disposeMesh(a.mesh);
     if (this.reveal) {
       this.reveal.card.hp = e.hp;
       this.drawReveal();
       this.shake(this.revealCard.mesh, { x: REVEAL.x }, 10);
     }
-    this.popText(REVEAL.x + 60, REVEAL.top - 120, `${e.amount}${e.match ? ' 属性一致！' : ''}`, e.match ? C.gold : '#ffe9a8', e.match ? 44 : 52);
+    this.popText(REVEAL.x + 60, REVEAL.top - 120, `カードに ${e.amount}`, '#ffe9a8', 48);
     this.ring(REVEAL.x, REVEAL.top, '#ffe9a8');
-    await this.wait(220);
+    await this.wait(260);
   }
 
   // ---------------- 味方の操作に対する即時演出
 
   // 使ったカードは手札から対象へ飛んで消える
-  cardPlayed(pid, slot, card) {
+  cardPlayed(pid, slot, card, target = null) {
     const s = this.hands[pid][slot];
     const mini = canvasPlane(MINI_W, MINI_H, (ctx, w, h) => drawMiniCard(ctx, w, h, card), { layer: L.fly, scale: Math.min(2.5, RES * 1.3) });
     mini.mesh.position.copy(s.group.position);
     mini.mesh.scale.set(s.group.scale.x * (CARD_W / MINI_W), s.group.scale.y * (CARD_H / MINI_H), 1);
     this.scene.add(mini.mesh);
-    const dest = this.cardDest(card.owner, card);
+    const dest = target != null ? this.jinPoint(target) : this.cardDest(card.owner, card);
     (async () => {
       await Promise.all([
         this.tween(mini.mesh.position, { y: mini.mesh.position.y + 120 }, 160, 'out'),
@@ -3058,7 +3434,7 @@ export class View {
   cardDest(pid, card) {
     if (card.type === 'attack') return this.targetPoint('enemy');
     if (card.type === 'load' || card.type === 'arcana' || card.type === 'bullet') return stockPoint(pid);
-    if (card.type === 'enchant') return stockPoint(card.ench ? 'p1' : 'p2');
+    if (card.type === 'enchant' || card.type === 'mend') return { x: JIN.cx, top: JIN.cy };
     return this.targetPoint(pid);
   }
 
@@ -3349,7 +3725,8 @@ function stockPoint(pid) {
 }
 
 const DENY = {
-  rerolled: '引き直しは1ターン1回', cost: 'コスト不足', full: 'もう置けない', noBullet: '弾倉が空', noArcana: '対象のアルカナがない',
+  rerolled: '引き直しは1ターン1回', cost: 'コスト不足', full: 'もう置けない', noBullet: '弾倉が空', noArcana: '魔法陣が空',
+  jinFull: '陣は満タン', noJin: '陣がない', buffFull: 'これ以上付けられない', hasBuff: 'その加護は付いている', noMend: '減っている陣がない', noSlot: '使えない',
 };
 
 function markerX(pos) {

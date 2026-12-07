@@ -74,6 +74,121 @@ let askSel = 0;
 // 行動値制で、最後に掛け合いを出した敵のカードの種類
 let lastBanterKind = null;
 
+// ---- v0.38（資料「戦闘システムまとめ」）: 1ターン 30 秒・弱点・陣のマス選び。二人モード（ターン制）だけ
+// clock: ターンの残り時間（味方の番の間だけ減る。敵の行動中・パリィ中・ヘルプを開いている間は止まる）
+const clock = { left: 0 };
+// weak: 敵の弱点。idle（出ていない）→ cue（予兆）→ show（見えている）→ grace（消えた直後。まだクリティカルになる）→ idle
+// t はその状態の残り時間、pos は敵のどこに出すか（見た目だけ。狙いは付けない）
+const weak = { state: 'idle', t: 0, pos: { x: 0, y: 0 } };
+// aim: ラティシアがマスを選んでいる間 { kind: 'arcana'（陣を張る）| 'bless'（加護を付ける）, slot, handSlot, id }
+let aim = null;
+const timed = () => game.turnBased && !game.solo;
+const between = ([a, b]) => a + Math.random() * (b - a);
+
+function setAim(a) {
+  aim = a;
+  view.setAim(a);
+}
+
+function beginTurn() {
+  clock.left = RULES.turn.timeLimitMs;
+  weak.state = 'idle';
+  weak.t = between(RULES.weak.firstMs);
+  setAim(null);
+}
+
+function tickWeak(dt) {
+  const w = RULES.weak;
+  weak.t -= dt;
+  while (weak.t <= 0) {
+    if (weak.state === 'idle') {
+      weak.state = 'cue';
+      weak.t += w.cueMs;
+      weak.pos = { x: Math.random() * 2 - 1, y: Math.random() * 2 - 1 };
+    } else if (weak.state === 'cue') {
+      weak.state = 'show';
+      weak.t += w.showMs;
+    } else if (weak.state === 'show') {
+      weak.state = 'grace';
+      weak.t += w.graceMs;
+    } else {
+      weak.state = 'idle';
+      weak.t += between(w.gapMs);
+    }
+  }
+  const dur = { cue: w.cueMs, show: w.showMs }[weak.state];
+  view.setWeak(weak.state, dur ? 1 - weak.t / dur : 0, weak.pos);
+}
+
+// 毎フレーム: 味方の番の間だけ、残り時間と弱点を進める
+view.onFrame = (dt) => {
+  if (!timed()) return view.setClock(null);
+  const on = mode === 'player' && !view.helpOpen;
+  if (on) {
+    tickWeak(dt);
+    clock.left -= dt;
+  } else if (mode !== 'player') {
+    view.setWeak('idle', 0, weak.pos);
+  }
+  view.setClock(mode === 'player' ? Math.max(0, clock.left) : null, RULES.turn.timeLimitMs);
+  if (on && clock.left <= 0) timeUp();
+};
+
+// 時間切れ: まだ押していない人もターン終了になる
+function timeUp() {
+  const res = game.timeUp();
+  if (!res) return;
+  setAim(null);
+  commit(res);
+}
+
+// ラティシアのマス選びを始める。使えないときは、その場で理由を出す
+function startAim(kind, handSlot, card) {
+  const p = game.players.p2;
+  if (kind === 'arcana') {
+    const err = !p.stock.length ? 'noArcana' : p.cost < game.fireCost('p2') ? 'cost'
+      : game.jins.every((_, i) => game.checkJin(i)) ? 'jinFull' : null;
+    if (err) return view.denyStock('p2', err);
+    setAim({ kind, slot: game.defaultJinSlot() });
+  } else {
+    const err = game.checkCard('p2', card);
+    if (err) return view.denyCard('p2', handSlot, err);
+    setAim({ kind, handSlot, id: card.ench, slot: game.defaultBlessSlot(card.ench) });
+  }
+}
+
+// マスを選んでいる間の 2P の操作: ← → で選ぶ、ENTER で決定、BackSpace（か ↑ ↓）でやめる
+function aimAction(act) {
+  if (act === 'left' || act === 'right') {
+    const slot = Math.max(0, Math.min(game.jins.length - 1, aim.slot + (act === 'left' ? -1 : 1)));
+    setAim({ ...aim, slot });
+    return;
+  }
+  if (act === 'end') {
+    setAim(null);
+    playerAction('p2', 'end');
+    return;
+  }
+  if (act !== 'use') {
+    setAim(null);
+    return;
+  }
+  const a = aim;
+  const res = a.kind === 'arcana' ? game.useStock('p2', { slot: a.slot }) : game.playCard('p2', a.handSlot, { slot: a.slot });
+  if (!res) return setAim(null);
+  if (res.error) return view.denyJin(a.slot, res.error);
+  setAim(null);
+  if (a.kind === 'bless') view.cardPlayed('p2', a.handSlot, res.card, a.slot);
+  commit(res);
+}
+
+function commit(res) {
+  fixCursors();
+  view.enqueue(res.events);
+  view.refresh();
+  afterPlayerAction();
+}
+
 view.bindGame(game, cursor);
 view.setPhase('title');
 view.showTitle(startReady);
@@ -193,8 +308,15 @@ function playerAction(pid, act, arg) {
     view.refresh();
     return;
   }
+  if (aim && pid === 'p2') return aimAction(act);
   // 取り消しだけは、ターン終了を押したあとでも受け付ける
   if (act !== 'undo' && !game.canAct(pid)) return;
+  // v0.38: ラティシアのアルカナ（陣を張る）と星霊の加護は、まずマスを選ぶ
+  if (pid === 'p2' && !game.solo) {
+    if (act === 'stock') return startAim('arcana');
+    const card = game.players.p2.hand[cursor.p2];
+    if (act === 'use' && card?.ench) return startAim('bless', cursor.p2, card);
+  }
   if (act === 'left' || act === 'right') {
     moveCursor(pid, act === 'left' ? -1 : 1);
     return;
@@ -210,11 +332,18 @@ function playerAction(pid, act, arg) {
     }
     view.cardPlayed(pid, slot, res.card);
   } else if (act === 'stock') {
-    res = game.useStock(pid);
+    // 弱点が見えている間（と消えた直後）に撃てばクリティカル。1回の弱点でクリティカルになるのは1発（速射の次弾は一緒に乗る）
+    const crit = pid === 'p1' && timed() && (weak.state === 'show' || weak.state === 'grace');
+    res = game.useStock(pid, { crit });
     if (!res) return;
     if (res.error) {
       view.denyStock(pid, res.error);
       return;
+    }
+    if (crit) {
+      weak.state = 'idle';
+      weak.t = between(RULES.weak.gapMs);
+      view.weakHit();
     }
   } else if (act === 'undo') {
     res = game.undo(pid);
@@ -237,10 +366,7 @@ function playerAction(pid, act, arg) {
     view.handRerolled(pid);
   }
   if (!res) return;
-  fixCursors();
-  view.enqueue(res.events);
-  view.refresh();
-  afterPlayerAction();
+  commit(res);
 }
 
 // 決着か行動値0なら、演出が終わるのを待って次へ進む
@@ -253,6 +379,7 @@ async function afterPlayerAction() {
   }
   if (game.enemyPending) {
     mode = 'enemy';
+    setAim(null);
     await view.idle();
     await enemyPhase();
     return;
@@ -274,25 +401,30 @@ async function startBattle() {
   view.setPhase('intro');
   await view.hideOverlay();
   const sub = !game.turnBased ? '2人のカードを1人で使う ― カードを使うたびに敵の行動値が減る'
-    : game.solo ? '2人のカードを1人で使う ― 「ターン終了」で敵が行動' : '2人で自由に行動 ― 2人とも「ターン終了」で敵が行動';
+    : game.solo ? '2人のカードを1人で使う ― 「ターン終了」で敵が行動' : `1ターン${RULES.turn.timeLimitMs / 1000}秒 ― 2人とも「ターン終了」か時間切れで敵が行動`;
   await view.banner('BATTLE START', sub, '#e8fbff', 700);
+  beginTurn();
   mode = 'player';
   view.setPhase('player');
 }
 
-// 敵の行動: カードを1枚選ぶ → パリィ → 効果 → 発動待ちのアルカナが当たる（v0.35 まではアルカナが先）
+// 敵の行動: カードを1枚選ぶ → パリィ → 効果（攻撃はまず陣が受ける。v0.37 までは最後に発動待ちのアルカナが当たっていた）
 async function enemyPhase() {
+  // 掛け合いは1ターンに1回（敵が1ターンに2回以上動くので、行動のたびに出すと長い）
+  let first = true;
   do {
-    await enemyAction();
+    await enemyAction(first);
+    first = false;
   } while (!game.over && game.enemyPending);
   if (game.over) return finish();
   fixCursors();
+  beginTurn();
   mode = 'player';
   view.setPhase('player');
   checkAsk();
 }
 
-async function enemyAction() {
+async function enemyAction(first = true) {
   mode = 'enemy';
   view.setPhase('enemy');
   const slot = game.pickEnemySlot();
@@ -300,11 +432,10 @@ async function enemyAction() {
   view.addLog(`敵「${card.name}」`);
   await view.revealEnemyCard(slot, card, card.dmg != null ? game.enemyDamage(card) : undefined);
   // 敵のカードの種類に合わせて2人が掛け合う。行動値制は敵がよく動くので、前回と違う種類のカードのときだけ
-  if (game.turnBased || card.kind !== lastBanterKind) {
+  if (game.turnBased ? first : card.kind !== lastBanterKind) {
     lastBanterKind = card.kind;
     await view.banter(card.kind);
   }
-  // v0.36（2026-11-06 会議）: アルカナは敵カードの効果が出た後に当たる（v0.35 までは前に当たり、壊せばその行動も止まった）
   if (!game.over) {
     if (card.kind === 'attack' && game.parryPids().length) {
       mode = 'parry';
@@ -323,10 +454,6 @@ async function enemyAction() {
       view.enqueue(game.resolveEnemyCard(slot));
       await view.idle();
     }
-    if (!game.over) {
-      view.enqueue(game.arcanaStrike(slot));
-      await view.idle();
-    }
   }
   await view.dismissEnemyCard(slot);
   if (!game.over) {
@@ -342,6 +469,9 @@ if (new URLSearchParams(location.search).has('debug')) {
     act: onAction,
     get game() { return game; },
     get mode() { return mode; },
+    get aim() { return aim; },
+    clock,
+    weak,
     step: (ms) => view.step(ms),
     async shot(name, x, y, w, h, outW) {
       const blob = await view.capture(x, y, w, h, outW);

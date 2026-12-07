@@ -52,7 +52,7 @@ function section(title, lead, tiles) {
   return sec;
 }
 
-const playerCard = (id) => ({ id, ...CARDS[id], boons: [], aspect: null });
+const playerCard = (id) => ({ id, ...CARDS[id] });
 const cardOpts = { affordable: true, costOk: true, inactive: false };
 
 function deckTiles(pid) {
@@ -66,9 +66,12 @@ function deckTiles(pid) {
 
 function enemyTiles() {
   return ENEMY.lineup.map((id) => {
-    const card = { id, ...ENEMY.cards[id], maxHp: ENEMY.cards[id].hp, broken: false };
+    // 二人モード（ターン制）の値で出す
+    const hp = ENEMY.cards[id].hp + RULES.turn.cardHpBonus;
+    const card = { id, ...ENEMY.cards[id], hp, maxHp: hp, broken: false };
+    const dmg = card.dmg != null ? (RULES.turn.dmg?.[id] ?? card.dmg) + RULES.turn.dmgBonus : undefined;
     const note = `${KIND_LABEL[card.kind]}・HP ${card.hp}`;
-    return tile(canvasFor(240, 330, 220, (ctx, w, h) => drawEnemyCard(ctx, w, h, card, card.dmg)), 0, note);
+    return tile(canvasFor(240, 330, 220, (ctx, w, h) => drawEnemyCard(ctx, w, h, card, dmg)), 0, note);
   });
 }
 
@@ -88,11 +91,11 @@ const root = document.getElementById('list');
 root.append(
   section(`1P ${NAME.p1}の初期デッキ（${DECKS.p1.length}枚）`, '', deckTiles('p1')),
   section(`2P ${NAME.p2}の初期デッキ（${DECKS.p2.length}枚）`, '', deckTiles('p2')),
-  section('戦闘中に生まれるカード', '再型（1発）・占星統治（2つ）で生まれ、使うと捨て札を経てデッキに混ざる。手札に来たら 0 コストで弾倉・魔法陣に戻せる。弾丸は付いた加護、アルカナは付いた属性を引き継ぐ。', [
+  section('戦闘中に生まれるカード', '再型（1発）・占星統治（2つ）で生まれ、使うと捨て札を経てデッキに混ざる。手札に来たら 0 コストで弾倉・魔法陣に戻せる。', [
     tile(canvasFor(190, 300, 200, (ctx, w, h) => drawCard(ctx, w, h, playerCard('bullet'), cardOpts)), 0, '再型で弾倉に装填'),
     tile(canvasFor(190, 300, 200, (ctx, w, h) => drawCard(ctx, w, h, playerCard('arcana'), cardOpts)), 0, '占星統治で魔法陣に補填'),
   ]),
-  section('バフアイテム（仮）', '一人・二人どちらのモードでも、1戦に各1回使える。行動値を消費しない。', itemTiles()),
-  section(`敵：${ENEMY.name}のカード`, `${ENEMY.lineup.length}枚とも表向きに並び、壊れていないものからランダムに1枚使う。攻撃カードをすべて壊すと勝ち。ダメージは一人モードの値で、二人モード（ターン制）では+${RULES.turn.dmgBonus}、敵の HP も ${RULES.turn.enemyHp}（一人モードは ${RULES.enemyMaxHp}）。`, enemyTiles()),
+  section('バフアイテム（仮）', '1戦に各1回使える。', itemTiles()),
+  section(`敵：${ENEMY.name}のカード`, `${ENEMY.lineup.length}枚とも表向きに並び、壊れていないものからランダムに1枚使う（1ターンに${RULES.turn.enemyActs}回、激昂後は${RULES.turn.frenzyEnemyActs}回）。攻撃は、まず陣が受け止める。陣だけで完全に防ぐと、そのカードにダメージが入り、攻撃カードをすべて壊すと勝ち。敵の HP は ${RULES.turn.enemyHp}。`, enemyTiles()),
 );
 document.getElementById('boot')?.remove();

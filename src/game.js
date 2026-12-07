@@ -1,6 +1,6 @@
 // 戦闘ルール本体。描画には依存しない（node でもそのまま動く）
 // 各操作は「起きたこと」をイベント配列で返し、描画側がそれを順に演出する
-import { RULES, CARDS, DECKS, ENEMY, ENCHANT, KIND_LABEL, ITEMS } from './data.js';
+import { RULES, CARDS, DECKS, ENEMY, ENCHANT, ITEMS } from './data.js';
 
 export const PIDS = ['p1', 'p2'];
 export const LABEL = { p1: '1P', p2: '2P' };
@@ -17,8 +17,7 @@ function shuffle(arr, rng) {
 }
 
 let uid = 0;
-// 弾丸は boons（付いた加護）、アルカナは aspect（付いた属性）を持ち、捨て札に行っても引き継ぐ
-const makeCard = (id) => ({ uid: ++uid, id, ...CARDS[id], boons: [], aspect: null });
+const makeCard = (id) => ({ uid: ++uid, id, ...CARDS[id] });
 const makeEnemyCard = (id, hpBonus = 0) => {
   const hp = ENEMY.cards[id].hp + hpBonus;
   return { uid: ++uid, id, ...ENEMY.cards[id], hp, maxHp: hp, broken: false };
@@ -30,8 +29,13 @@ export function grade(acc) {
   return '失敗';
 }
 
-export function bulletDamage(card) {
-  return card.dmg + card.boons.filter((e) => e === 'power').length * ENCHANT.power.dmg;
+// 加護の効き目を短く書く（陣の札・弾丸が通るときの表示）。crit ならクリティカルで強化された値
+export function buffText(id, crit = false) {
+  const b = ENCHANT[id];
+  const k = crit ? RULES.crit.buffMul : 1;
+  if (b.add) return `+${b.add * k}`;
+  if (b.mul) return `×${Math.round((1 + (b.mul - 1) * k) * 100) / 100}`;
+  return b.short;
 }
 
 export function describeEnemyCard(card, dmg = card.dmg) {
@@ -67,7 +71,7 @@ export class Game {
     const enemyHp = this.turnBased ? this.turnRule('enemyHp') : RULES.enemyMaxHp;
     this.enemy = {
       name: ENEMY.name, hp: enemyHp, maxHp: enemyHp, block: 0,
-      strength: 0, frenzy: false, decay: 0, resist: 0,
+      strength: 0, frenzy: false,
       cards: ENEMY.lineup.map((id) => makeEnemyCard(id, this.turnBased ? this.turnRule('cardHpBonus') : RULES.av.cardHpBonus)),
     };
     this.avMax = RULES.actionValue;
@@ -88,6 +92,8 @@ export class Game {
       this.shared = this.makePile([...DECKS.p1, ...DECKS.p2], this.handSize);
     }
     this.items = ITEMS.map((it) => ({ ...it, used: false }));
+    // 敵と味方の間のマス（左＝味方側が 0）。null か、陣 { hp, maxHp, buffs: [加護の id] }。hp 0 は壊れた陣（バフは残るが効かない）
+    this.jins = Array(RULES.jin.slots).fill(null);
     this.undoStack = [];
   }
 
@@ -95,7 +101,7 @@ export class Game {
     const p = {
       id: pid, hp: RULES.playerMaxHp, maxHp: RULES.playerMaxHp, block: 0, cost: RULES.startCost,
       armed: [], nextBonus: 0, rapid: 0,
-      // p1: 弾倉（末尾が一番上＝次弾） / p2: 魔法陣（先頭から順に埋まる）。中身は { card, lit }
+      // p1: 弾倉（末尾が一番上＝次弾） / p2: 魔法陣（先頭から順に使う）。中身は { card }
       stock: [],
     };
     return this.solo && !this.split ? p : Object.assign(p, this.makePile(DECKS[pid], this.handSize));
@@ -158,11 +164,69 @@ export class Game {
     return this.alive(pid) && !(this.turnBased && this.ended[pid]);
   }
 
-  // 弾倉の次弾 / 魔法陣でまだ発動していない最初のアルカナ
+  // 弾倉の次弾
   topBullet() { return this.players.p1.stock.at(-1) ?? null; }
-  nextUnlit() { return this.players.p2.stock.find((s) => !s.lit) ?? null; }
-  // 弾倉の弾丸を撃つ・アルカナを発動待ちにするコスト（v0.35 から、手札から弾倉・魔法陣に入れるのは 0 コスト）
+  // 弾倉の弾丸を撃つ・魔法陣のアルカナで陣を張るコスト（v0.35 から、手札から弾倉・魔法陣に入れるのは 0 コスト）
   fireCost(pid) { return CARDS[pid === 'p1' ? 'bullet' : 'arcana'].fireCost; }
+
+  // ---------------- 陣（v0.38）
+
+  jinAlive(i) { return !!this.jins[i] && this.jins[i].hp > 0; }
+  jinSnap(i) {
+    const j = this.jins[i];
+    return j ? { hp: j.hp, maxHp: j.maxHp, buffs: [...j.buffs] } : null;
+  }
+
+  // アルカナをそのマスに使えるか。空きなら張る・壊れていれば直す・減っていれば全快。満タンの陣には使えない
+  checkJin(i) {
+    if (!(i >= 0 && i < this.jins.length)) return 'noSlot';
+    const j = this.jins[i];
+    return j && j.hp >= j.maxHp ? 'jinFull' : null;
+  }
+
+  // 加護をそのマスの陣に付けられるか（壊れた陣にも付けられる）
+  checkBless(i, id = null) {
+    const j = this.jins[i];
+    if (!j) return 'noJin';
+    // 増幅（×1.5）と抵抗（半減）は1つの陣に1つまで（once）。特攻（+3）はいくつでも重ねられる
+    if (id && ENCHANT[id].once && j.buffs.includes(id)) return 'hasBuff';
+    return j.buffs.length >= RULES.jin.maxBuffs ? 'buffFull' : null;
+  }
+
+  // マスを選ばずに使ったとき（ボット・一人モード）の置き場所。壊れた陣 → 空き → 減っている陣 の順
+  defaultJinSlot() {
+    const idx = this.jins.map((_, i) => i);
+    return idx.find((i) => this.jins[i] && this.jins[i].hp === 0)
+      ?? idx.find((i) => !this.jins[i])
+      ?? idx.find((i) => !this.checkJin(i)) ?? 0;
+  }
+
+  defaultBlessSlot(id = null) {
+    const idx = this.jins.map((_, i) => i).filter((i) => !this.checkBless(i, id));
+    return idx.find((i) => this.jinAlive(i)) ?? idx[0] ?? 0;
+  }
+
+  // 弾丸が左の陣から順にバフを拾ったあとのダメージ。steps は陣ごとの途中経過（演出用）
+  // 壊れた陣のバフは効かない。クリティカルは弾丸の火力と、陣のバフの効果を強くする
+  // 増幅（×1.5）が効くのは1発につき1回で、一番敵側（右）の生きている増幅つきの陣で掛かる。陣ごとに何度も掛けると、
+  // 3ターン目には1発 70 を超えて敵が溶けた（ボットで確認）。特攻（+3）は通った数だけ足される
+  shotDamage(card, crit = false) {
+    let v = card.dmg * (crit ? RULES.crit.dmgMul : 1);
+    const k = crit ? RULES.crit.buffMul : 1;
+    const steps = [];
+    const ampSlot = this.jins.findLastIndex((j) => j && j.hp > 0 && j.buffs.some((id) => ENCHANT[id].mul));
+    this.jins.forEach((j, slot) => {
+      if (!j || j.hp <= 0) return;
+      for (const id of j.buffs) {
+        const b = ENCHANT[id];
+        if (b.add) v += b.add * k;
+        else if (b.mul && slot === ampSlot) v *= 1 + (b.mul - 1) * k;
+        else continue;
+        steps.push({ slot, id, text: buffText(id, crit), value: Math.floor(v) });
+      }
+    });
+    return { dmg: Math.floor(v), steps };
+  }
 
   // ---------------- 味方の行動
 
@@ -173,13 +237,13 @@ export class Game {
     if (card.cost > p.cost) return 'cost';
     if (card.load && p.stock.length >= RULES.stockMax) return 'full';
     if ((card.type === 'arcana' || card.type === 'bullet') && p.stock.length >= RULES.stockMax) return 'full';
-    if (card.ench && (!this.alive('p1') || !this.topBullet())) return 'noBullet';
-    if (card.attr && (!this.alive('p2') || !this.players.p2.stock.length)) return 'noArcana';
+    if (card.ench && !this.jins.some((_, i) => !this.checkBless(i, card.ench))) return this.jins.some(Boolean) ? 'buffFull' : 'noJin';
+    if (card.type === 'mend' && !this.jins.some((j) => j && j.hp > 0 && j.hp < j.maxHp)) return 'noMend';
     return null;
   }
 
-  // カードは使った時点で発動する
-  playCard(hid, slot) {
+  // カードは使った時点で発動する。星霊の加護は opt.slot で付ける陣のマスを指す（省くと defaultBlessSlot）
+  playCard(hid, slot, opt = {}) {
     if (!this.canAct(hid)) return null;
     const h = this.holder(hid);
     const card = h.hand[slot];
@@ -188,13 +252,15 @@ export class Game {
     const p = this.players[pid];
     const err = this.checkCard(pid, card);
     if (err) return { error: err };
+    const target = card.ench ? opt.slot ?? this.defaultBlessSlot(card.ench) : null;
+    if (card.ench && this.checkBless(target, card.ench)) return { error: this.checkBless(target, card.ench) };
     this.saveUndo(hid);
     p.cost -= card.cost;
     // 行動値制と、二人モードのターン制（RULES.turn.refill）は使った枠をすぐ埋める。それ以外のターン制は次のターンまで空のまま
     const refill = !this.turnBased || (!this.solo && RULES.turn.refill);
     h.hand[slot] = refill ? this.draw(this.drawPile(hid, slot)) : null;
     const ev = [log(`${NAME[pid]}「${card.name}」`)];
-    this.resolveCard(pid, card, ev);
+    this.resolveCard(pid, card, ev, target);
     if (!card.free) this.afterAction(pid, ev);
     this.checkOver(ev);
     this.skipIfStuck(ev);
@@ -202,33 +268,33 @@ export class Game {
     return { card, events: ev };
   }
 
-  resolveCard(pid, card, ev) {
+  resolveCard(pid, card, ev, target) {
     const p = this.players[pid];
     switch (card.type) {
-      // v0.35: 手札の弾丸・アルカナは 0 コストで弾倉・魔法陣に入る（付いた加護・属性はそのまま）。v0.34 までは弾丸は手札から撃ち、
-      // アルカナはコスト1で発動待ちのまま置いていた
+      // 手札の弾丸・アルカナは 0 コストで弾倉・魔法陣に入る（v0.35〜）
       case 'bullet':
       case 'arcana':
-        p.stock.push({ card, lit: false });
+        p.stock.push({ card });
         ev.push({ type: 'stock', pid, add: 1 }, log(pid === 'p1' ? '弾丸を装填' : 'アルカナを充填'));
         return;
       case 'load': {
         const n = Math.min(card.load, RULES.stockMax - p.stock.length);
-        for (let i = 0; i < n; i++) p.stock.push({ card: makeCard(pid === 'p1' ? 'bullet' : 'arcana'), lit: false });
+        for (let i = 0; i < n; i++) p.stock.push({ card: makeCard(pid === 'p1' ? 'bullet' : 'arcana') });
         ev.push({ type: 'stock', pid, add: n });
         break;
       }
-      case 'enchant':
-        // v0.35: 加護・属性は弾倉・魔法陣に入っているものすべてに付く（v0.34 までは次弾／属性のない最初の1つだけ）
-        if (card.ench) {
-          const stock = this.players.p1.stock;
-          for (const s of stock) s.card.boons.push(card.ench);
-          ev.push({ type: 'stock', pid: 'p1', ench: card.ench, count: stock.length }, log(`弾丸${stock.length}発に${ENCHANT[card.ench].name}を付与`));
-        } else {
-          const stock = this.players.p2.stock;
-          for (const s of stock) s.card.aspect = card.attr;
-          ev.push({ type: 'stock', pid: 'p2', attr: card.attr, count: stock.length }, log(`アルカナ${stock.length}つに${KIND_LABEL[card.attr]}属性`));
-        }
+      case 'enchant': {
+        // v0.38: 星霊の加護は選んだ陣に付く。重ねがけでき、付けた順に効く（v0.37 までは弾倉の弾すべてに付いていた）
+        this.jins[target].buffs.push(card.ench);
+        ev.push({ type: 'jinBuff', slot: target, id: card.ench, snap: this.jinSnap(target) }, log(`陣${target + 1}に${ENCHANT[card.ench].name}`));
+        break;
+      }
+      case 'mend':
+        this.jins.forEach((j, i) => {
+          if (!j || j.hp <= 0 || j.hp >= j.maxHp) return;
+          j.hp = j.maxHp;
+          ev.push({ type: 'jin', slot: i, kind: 'heal', snap: this.jinSnap(i) });
+        });
         break;
       case 'guard':
         this.gainBlock(pid, card.gain, ev);
@@ -245,24 +311,36 @@ export class Game {
     this.pile(pid).discard.push(card);
   }
 
-  // 弾倉・魔法陣を使う。ルスカーは次弾を撃ち、ラティシアは次のアルカナを発動待ちにする
-  useStock(pid) {
+  // 弾倉・魔法陣を使う。ルスカーは次弾を撃ち（opt.crit = 弱点が出ている間に撃った）、
+  // ラティシアはアルカナ1つで opt.slot のマスに陣を張る／直す（省くと defaultJinSlot）
+  useStock(pid, opt = {}) {
     if (!this.canAct(pid)) return null;
     const p = this.players[pid];
     const cost = this.fireCost(pid);
-    if (pid === 'p1' ? !p.stock.length : !this.nextUnlit()) return { error: pid === 'p1' ? 'noBullet' : 'noArcana' };
+    if (!p.stock.length) return { error: pid === 'p1' ? 'noBullet' : 'noArcana' };
     if (p.cost < cost) return { error: 'cost' };
-    this.saveUndo(pid);
-    p.cost -= cost;
     const ev = [];
     if (pid === 'p1') {
+      // 撃った弾は取り消せない（弱点のタイミングを外したら戻してやり直す、ができてしまうため）。それより前の行動も戻せなくなる
+      this.undoStack = [];
+      p.cost -= cost;
       const { card } = p.stock.pop();
-      ev.push(log(`ルスカー 弾丸を撃った`));
-      this.fireBullet(card, ev, true);
-      this.fireRapid(ev);
+      ev.push(log(opt.crit ? 'ルスカー 弱点を撃ち抜いた！' : 'ルスカー 弾丸を撃った'));
+      this.fireBullet(card, ev, !!opt.crit);
+      this.fireRapid(ev, !!opt.crit);
     } else {
-      this.nextUnlit().lit = true;
-      ev.push({ type: 'stock', pid, lit: true }, log('アルカナ発動待ち'));
+      const slot = opt.slot ?? this.defaultJinSlot();
+      const err = this.checkJin(slot);
+      if (err) return { error: err };
+      this.saveUndo(pid);
+      p.cost -= cost;
+      this.pile('p2').discard.push(p.stock.shift().card);
+      const old = this.jins[slot];
+      const kind = !old ? 'form' : old.hp === 0 ? 'repair' : 'heal';
+      if (old) old.hp = old.maxHp;
+      else this.jins[slot] = { hp: RULES.jin.hp, maxHp: RULES.jin.hp, buffs: [] };
+      ev.push({ type: 'stock', pid }, { type: 'jin', slot, kind, snap: this.jinSnap(slot) },
+        log({ form: `陣${slot + 1}を張った`, repair: `陣${slot + 1}を直した`, heal: `陣${slot + 1}を全快` }[kind]));
     }
     this.afterAction(pid, ev);
     this.checkOver(ev);
@@ -271,39 +349,27 @@ export class Game {
     return { events: ev };
   }
 
-  fireBullet(card, ev, fromStock = false) {
+  fireBullet(card, ev, crit = false) {
     const p1 = this.players.p1;
-    const e = this.enemy;
-    ev.push({ type: 'shot', card, fromStock });
-    this.hitEnemy(bulletDamage(card) + p1.nextBonus, ev);
+    const { dmg, steps } = this.shotDamage(card, crit);
+    ev.push({ type: 'shot', card, crit, steps, base: card.dmg * (crit ? RULES.crit.dmgMul : 1) });
+    this.hitEnemy(dmg + p1.nextBonus, ev, { crit });
     if (p1.nextBonus) {
       p1.nextBonus = 0;
       ev.push({ type: 'status', target: 'p1' });
-    }
-    const decay = card.boons.filter((x) => x === 'decay').length;
-    const resist = card.boons.filter((x) => x === 'resist').length;
-    // v0.35: 加護が弾倉の全弾に付くようになったので、崩壊・抵抗は弾ごとに積み上げず、その弾の重ねがけ数で上書きする（大きい方を残す）
-    // 積み上げのままだと、崩壊の弾を続けて撃つほど行動ごとのダメージが増え、敵が数ターンで溶けた
-    if (decay && e.hp > 0) {
-      e.decay = Math.max(e.decay, decay);
-      ev.push({ type: 'status', target: 'enemy', text: `崩壊×${e.decay}` });
-    }
-    if (resist && e.hp > 0) {
-      e.resist = Math.max(e.resist, resist);
-      ev.push({ type: 'status', target: 'enemy', text: `抵抗×${e.resist}` });
     }
     this.pile('p1').discard.push(card);
   }
 
   // 速射: 弾丸を撃ったとき、弾倉に次弾があれば続けて撃つ
-  fireRapid(ev) {
+  fireRapid(ev, crit = false) {
     const p1 = this.players.p1;
     if (!p1.rapid) return;
     p1.rapid--;
     ev.push({ type: 'status', target: 'p1' });
     if (!p1.stock.length || this.enemy.hp <= 0) return;
     ev.push(log('速射！'));
-    this.fireBullet(p1.stock.pop().card, ev, true);
+    this.fireBullet(p1.stock.pop().card, ev, crit);
   }
 
   // 引き直しはコストも行動値も使わない。そのかわり、ターン制は1ターンに1回、行動値制は敵が次に行動するまでに1回
@@ -322,7 +388,6 @@ export class Game {
     const ev = [log(`${this.solo ? '' : `${NAME[hid]} `}手札を引き直した`)];
     // 引き直しではコストは回復しない（v0.31 までの行動値制は2人とも回復していた）
     if (RULES.costGain.reroll) for (const q of this.alivePids()) this.gainCost(q, RULES.costGain.reroll, ev);
-    this.tickDecay(ev);
     this.checkOver(ev);
     this.skipIfStuck(ev);
     ev.push({ type: 'cost' });
@@ -334,8 +399,8 @@ export class Game {
   // 敵が次に行動するまでの間、行動の直前の状態を積んでおく。取り消せるのは一番新しい行動だけで、それが自分の行動のとき
   // 一人モードでは操作する人が1人なので、誰の行動でも 'solo' として積む。二人モードのアイテムは 'item' で、どちらも取り消せない
   saveUndo(who) {
-    const { round, avMax, av, enemy, players, shared, items, ended, rerolled, pool, lastActor } = this;
-    this.undoStack.push({ who: this.solo ? 'solo' : who, state: structuredClone({ round, avMax, av, enemy, players, shared, items, ended, rerolled, pool, lastActor }) });
+    const { round, avMax, av, enemy, players, shared, items, ended, rerolled, pool, lastActor, jins } = this;
+    this.undoStack.push({ who: this.solo ? 'solo' : who, state: structuredClone({ round, avMax, av, enemy, players, shared, items, ended, rerolled, pool, lastActor, jins }) });
   }
 
   // ---------------- ターン制
@@ -353,6 +418,15 @@ export class Game {
       this.enemyPending = true;
     }
     return { events: ev };
+  }
+
+  // 30 秒の時間切れ（v0.38）。まだ押していない人もターン終了になり、敵が行動する
+  timeUp() {
+    if (!this.turnBased || this.over || this.enemyPending || !this.alivePids().length) return null;
+    for (const pid of this.alivePids()) this.ended[pid] = true;
+    this.enemyActsLeft = this.enemy.frenzy ? RULES.turn.frenzyEnemyActs : RULES.turn.enemyActs;
+    this.enemyPending = true;
+    return { events: [log('時間切れ'), { type: 'turnEnd', all: true, timeUp: true }] };
   }
 
   // ターン終了を押した人も、相方が押す前なら取り消せる（canAct は終了後 false になるので別に見る）
@@ -391,13 +465,9 @@ export class Game {
     return { item: it, events: ev };
   }
 
-  // 行動のあと: 相方のコスト+1、敵の行動値-1、崩壊のダメージ
-  // ターン制では行動値もコストの回復も無く、崩壊のダメージだけ入る
+  // 行動のあと: 相方のコスト+1、敵の行動値-1。ターン制では行動値もコストの回復も無い
   afterAction(pid, ev, partnerGain = true) {
-    if (this.turnBased) {
-      this.tickDecay(ev);
-      return;
-    }
+    if (this.turnBased) return;
     // 相方の回復は、片方のキャラのカードばかり使わせないためのもの。共有のコストでは「直前と違うキャラのカードを使った」ときだけ回復する
     if (partnerGain) {
       if (this.pool) {
@@ -409,7 +479,6 @@ export class Game {
     }
     this.av = Math.max(0, this.av - 1);
     ev.push({ type: 'av', av: this.av });
-    this.tickDecay(ev);
     if (this.av === 0 && !this.over) this.enemyPending = true;
   }
 
@@ -421,7 +490,7 @@ export class Game {
     }
     const { p1, p2 } = this.players;
     if (this.canAct('p1') && p1.stock.length && p1.cost >= this.fireCost('p1')) return true;
-    if (this.canAct('p2') && this.nextUnlit() && p2.cost >= this.fireCost('p2')) return true;
+    if (this.canAct('p2') && p2.stock.length && p2.cost >= this.fireCost('p2') && this.jins.some((_, i) => !this.checkJin(i))) return true;
     return false;
   }
 
@@ -471,13 +540,6 @@ export class Game {
     if (gained) ev.push({ type: 'costGain', pid, amount: gained });
   }
 
-  tickDecay(ev) {
-    const e = this.enemy;
-    if (!e.decay || e.hp <= 0) return;
-    ev.push(log(`崩壊 ${e.decay * ENCHANT.decay.dmg}ダメージ`));
-    this.hitEnemy(e.decay * ENCHANT.decay.dmg, ev, true);
-  }
-
   // ---------------- 効果
 
   attack(hits, ev) {
@@ -489,7 +551,7 @@ export class Game {
     }
   }
 
-  hitEnemy(amount, ev, dot = false) {
+  hitEnemy(amount, ev, { dot = false, crit = false } = {}) {
     const e = this.enemy;
     if (e.hp <= 0) return;
     let dmg = amount;
@@ -497,7 +559,7 @@ export class Game {
     e.block -= blocked;
     dmg -= blocked;
     e.hp = Math.max(0, e.hp - dmg);
-    ev.push({ type: 'damage', target: 'enemy', amount: dmg, blocked, hp: e.hp, block: e.block, dot });
+    ev.push({ type: 'damage', target: 'enemy', amount: dmg, blocked, hp: e.hp, block: e.block, dot, crit });
     if (!e.frenzy && e.hp > 0 && e.hp <= e.maxHp * RULES.frenzyRatio) {
       e.frenzy = true;
       if (this.turnBased) {
@@ -579,36 +641,8 @@ export class Game {
   }
 
   enemyDamage(card) {
-    const base = Math.max(0, card.dmg + this.enemy.strength + (this.turnBased ? this.turnRule('dmgBonus') : RULES.av.dmgBonus));
-    return this.enemy.resist ? Math.floor(base / 2) : base;
-  }
-
-  // 敵の行動ごとに、発動待ちのアルカナがすべて（番号の若い順に）敵の使ったカードに当たり、そろって捨て札に行く
-  // （v0.6〜v0.34 は1つずつ。v0.35 で会議に合わせて一斉に）。発動待ちでないアルカナは魔法陣に残り、番号が繰り上がる
-  // v0.36 から敵カードの効果が出た後に当たる。HPが0になったカードは破壊され、次からそのカードは使われない
-  // （v0.35 までは効果の前に当たり、壊せばその行動も止まった）。破壊したあとのアルカナも当たったことにして捨て札へ
-  arcanaStrike(slot) {
-    const ev = [];
-    const card = this.enemy.cards[slot];
-    const p2 = this.players.p2;
-    const lit = p2.stock.map((s, index) => ({ s, index })).filter((x) => x.s.lit);
-    if (!lit.length) return ev;
-    p2.stock = p2.stock.filter((s) => !s.lit);
-    if (lit.length >= 2) ev.push({ type: 'arcanaVolley', n: lit.length }, log(`アルカナ${lit.length}つ一斉発動`));
-    for (const { s, index } of lit) {
-      this.pile('p2').discard.push(s.card);
-      if (card.broken) continue;
-      const match = s.card.aspect === card.kind;
-      const dmg = s.card.dmg + (match ? RULES.arcanaAttrBonus : 0);
-      card.hp = Math.max(0, card.hp - dmg);
-      ev.push({ type: 'arcanaHit', slot, amount: dmg, match, hp: card.hp, index });
-      if (card.hp === 0) {
-        card.broken = true;
-        ev.push({ type: 'broken', slot, card }, log(`「${card.name}」を破壊！`));
-      }
-    }
-    this.checkOver(ev);
-    return ev;
+    const own = (this.turnBased && !this.solo ? RULES.turn.dmg?.[card.id] : null) ?? card.dmg;
+    return Math.max(0, own + this.enemy.strength + (this.turnBased ? this.turnRule('dmgBonus') : RULES.av.dmgBonus));
   }
 
   armedPids() { return this.alivePids().filter((pid) => this.players[pid].armed.length); }
@@ -650,17 +684,52 @@ export class Game {
     return ev;
   }
 
+  // 敵の攻撃は、まず陣が受ける（v0.38）。敵に近い陣（右）から順に届き、抵抗はその陣に届いた分を半分にし（1回の攻撃に1回だけ）、
+  // 陣は体力のぶんだけ受け止めて、余りが次の陣へ進む。最後の余りがキャラへのダメージ
+  // 戻り値 { rest, absorbed }。absorbed は陣が受け止めた合計
+  jinGuard(dmg, ev) {
+    let rest = dmg;
+    let absorbed = 0;
+    let halved = false;
+    for (let i = this.jins.length - 1; i >= 0 && rest > 0; i--) {
+      const j = this.jins[i];
+      if (!j || j.hp <= 0) continue;
+      // 半減は1回の攻撃につき1回だけ（最初に届いた抵抗つきの陣で効く）。陣ごとに何度も半減させると、
+      // 3つの陣に抵抗を付けただけで 60 ダメージの攻撃も完全に防げてしまい、敵が勝てなくなった（ボットで確認）
+      const half = !halved && j.buffs.some((id) => ENCHANT[id].half);
+      if (half) {
+        rest = Math.ceil(rest / 2);
+        halved = true;
+      }
+      const take = Math.min(j.hp, rest);
+      j.hp -= take;
+      rest -= take;
+      absorbed += take;
+      ev.push({ type: 'jinHit', slot: i, amount: take, half, rest, broken: j.hp === 0, snap: this.jinSnap(i) });
+      if (j.hp === 0) ev.push(log(`陣${i + 1}が壊れた`));
+    }
+    return { rest, absorbed };
+  }
+
   resolveEnemyCard(slot) {
     const e = this.enemy;
     const card = e.cards[slot];
     const ev = [];
     if (card.dmg != null) {
       const dmg = this.enemyDamage(card);
-      if (e.resist) {
-        e.resist--;
-        ev.push({ type: 'status', target: 'enemy', text: '抵抗でダメージ半減' });
+      const { rest, absorbed } = this.jinGuard(dmg, ev);
+      if (absorbed && rest === 0) {
+        // 陣だけで完全に防いだら、敵が使ったカードに、陣が受け止めた分のダメージ
+        ev.push({ type: 'guarded' }, log(`陣が完全に防いだ！ 「${card.name}」に${absorbed}`));
+        card.hp = Math.max(0, card.hp - absorbed);
+        ev.push({ type: 'cardHit', slot, amount: absorbed, hp: card.hp });
+        if (card.hp === 0) {
+          card.broken = true;
+          ev.push({ type: 'broken', slot, card }, log(`「${card.name}」を破壊！`));
+        }
+      } else {
+        for (const t of this.targetsOf(card.target)) this.hitPlayer(t, rest, ev);
       }
-      for (const t of this.targetsOf(card.target)) this.hitPlayer(t, dmg, ev);
     }
     if (card.selfBlock) this.gainBlock('enemy', card.selfBlock, ev);
     if (card.strength) {
@@ -680,17 +749,10 @@ export class Game {
     return [p1.hp >= p2.hp ? 'p1' : 'p2'];
   }
 
-  // 敵の行動の締め: 崩壊のダメージ（ここで切れる）、両者のコスト+1、行動値を戻す
+  // 敵の行動の締め: 両者のコスト+1、行動値を戻す
   // ターン制では、このターンの敵の行動が残っていれば enemyPending のまま返す。終わったら次のターンでコストが戻る
   endEnemyAction() {
     const ev = [];
-    const e = this.enemy;
-    this.tickDecay(ev);
-    if (e.decay) {
-      e.decay = 0;
-      ev.push({ type: 'status', target: 'enemy' });
-    }
-    this.checkOver(ev);
     if (this.over) return ev;
     if (this.turnBased) {
       this.enemyActsLeft--;

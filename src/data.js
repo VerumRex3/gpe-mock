@@ -34,23 +34,38 @@ export const RULES = {
     costMax: 6, // コストの上限（0 = 上限なし）
     handSize: 5, // 二人モードの1人あたりの手札
     soloHandSize: 6, // 一人モードの手札（山札キャラ別なら 3:3）
-    enemyActs: 1, // 1ターンの敵の行動回数
-    frenzyEnemyActs: 2, // 激昂後
+    // v0.38: 1ターン1回（激昂後2回）だと、陣3つ＋抵抗でほぼ全部受け止められて負け筋が無かった。2回にすると、
+    // 1回目は陣で防げても2回目は壊れた陣の上から届くので、陣を張り直す・防御を積む、の判断が要る
+    enemyActs: 2, // 1ターンの敵の行動回数
+    frenzyEnemyActs: 3, // 激昂後
     // 行動値制とは1ターンの手数が違うので、敵の HP と攻撃はターン制用に別に持つ
     // v0.12: 手札5枚・コストが毎ターン増える分、v0.11（HP140・+2）より敵を硬く強くした
     // v0.27: 使うたびに引くようにして手が増えたので、さらに硬く強く（HP190・+6・+6 から）。敵カードは柔らかめにして全破壊も残す
     // v0.35: 加護・属性が全弾／全アルカナに付き、アルカナが一斉に当たるようになって強くなったぶん、HP320・+10・+4 から上げた
     // v0.36: アルカナが敵カードの効果の後に当たり、壊しても今の攻撃は止まらなくなったので、+16・+8 から下げた
     //       （カード HP を下げてアルカナでの全破壊を増やし、アルカナの見せ場を残す）
-    enemyHp: 500,
-    dmgBonus: 11, // 敵の攻撃カードのダメージに足す
-    cardHpBonus: 4, // 敵カードの HP に足す
+    // v0.38: 陣3つ（体力5ずつ）＋抵抗で 30 まで受け止められるので、敵の攻撃はその前後になるよう dmg でカードごとに決め直した
+    //       （dmgBonus は 0）。弾丸は陣の特攻・増幅とクリティカルで 1発 5 → 数十まで伸びるので、敵 HP は 500 → 1400
+    //       カード HP は、陣が完全に防いだときの1〜2回で壊れる大きさ（+4 → −3）
+    enemyHp: 1400,
+    dmgBonus: 0, // 敵の攻撃カードのダメージに足す
+    dmg: { claw: 24, tail: 16, bite: 32 }, // ターン制（二人モード）の敵の攻撃カードのダメージ。無ければ ENEMY.cards の dmg
+    cardHpBonus: -3, // 敵カードの HP に足す
+    // v0.38（資料「戦闘システムまとめ」）: 1ターンは 30 秒。0 になると2人ともターン終了になる（敵の行動中・パリィ中は止まる）
+    timeLimitMs: 30000,
     // 一人モードのターン制だけ違う値にするもの（手札の配分が違うので、二人モードと同じ値では難しさがそろわない）
     // cardHpBonus は 2→3 でアルカナが1発余分に要るようになり、勝率が段差で下がる
     solo: { enemyHp: 110, dmgBonus: 3, cardHpBonus: 3 },
   },
   stockMax: 5, // 弾倉・魔法陣に置ける数
-  arcanaAttrBonus: 5, // アルカナの属性が敵カードの種類と合ったときの追加ダメージ
+  // v0.38: 敵と味方の間のマス。アルカナを使うと、選んだマスに「陣」ができる
+  // slots = マスの数（資料は 3〜5。図に合わせて 3）、hp = 陣の体力、maxBuffs = 1つの陣に付けられるバフの数
+  jin: { slots: 3, hp: 5, maxBuffs: 3 },
+  // 弱点: ターン中、gapMs（幅の中でランダム）おきに敵のどこかに出る。出る前に cueMs の予兆があり、showMs だけ見える
+  // （見えている間と、消えた直後の graceMs に撃てばクリティカル）。最初の1回はターン開始から firstMs 後に予兆が始まる
+  weak: { firstMs: [1200, 2500], gapMs: [2200, 4200], cueMs: 500, showMs: 300, graceMs: 60 },
+  // クリティカル: 弾丸の火力が dmgMul 倍、陣のバフの効果が buffMul 倍（+3 → +6、×1.5 → ×2）
+  crit: { dmgMul: 2, buffMul: 2 },
   parry: {
     successAcc: 0.65, // 中央からの近さ(0..1)がこれ以上で「成功」
     perfectAcc: 0.92,
@@ -60,17 +75,20 @@ export const RULES = {
 
 export const TYPE_LABEL = {
   attack: '攻撃', parry: 'パリィ', buff: 'バフ', guard: '防御', focus: '集中',
-  bullet: '弾丸', arcana: 'アルカナ', load: '装填', enchant: '強化',
+  bullet: '弾丸', arcana: 'アルカナ', load: '装填', enchant: '加護', mend: '修復',
 };
 
-// 敵カードの種類（運命超過の属性もこの3つ）
+// 敵カードの種類
 export const KIND_LABEL = { attack: '攻撃', guard: '防御', special: '特殊' };
 
-// 弾丸に付く星霊の加護
+// 陣に付く星霊の加護（v0.38。それまでは弾倉の弾に付いていた）。1つの陣に違う種類を重ねられ、付けた順に効く
+// add・mul は弾丸が陣の上を通るとき（左の陣から順に）、half は敵の攻撃がその陣に届いたときに効く
+// once: 倍率の加護（増幅・抵抗）は1つの陣に1つまでで、1発の弾丸・1回の攻撃につき1回だけ効く
+//       （増幅は一番敵側の生きている陣、抵抗は攻撃が最初に届いた陣）。特攻は同じ陣にも重ねられ、通った数だけ足される
 export const ENCHANT = {
-  decay: { name: '崩壊', dmg: 3 }, // 命中後、次の敵の行動が終わるまで、行動ごとに敵へ dmg
-  resist: { name: '抵抗' }, // 命中で、敵の次の攻撃カードのダメージを半減（重ねると次の次も）
-  power: { name: '特攻', dmg: 3 }, // 弾丸の攻撃力 +dmg
+  power: { name: '特攻', short: '+3', add: 3 },
+  amp: { name: '増幅', short: '×1.5', mul: 1.5, once: true },
+  resist: { name: '抵抗', short: '半減', half: true, once: true },
 };
 
 // free: 行動値を消費しない（相方のコストも回復しない） / load: 弾倉・魔法陣に入れる数
@@ -79,27 +97,15 @@ export const ENCHANT = {
 // fx: 発動時効果
 // v0.27〜v0.29 は 0 コスト以外を倍にしていたが、v0.30 で元に戻し、コストの上限・予算の方で調整する
 export const CARDS = {
-  // ---- 1P ルスカー ----
-  // v0.35（2026-11-06 会議）: 手札の弾丸・アルカナは 0 コストで弾倉・魔法陣に入れる（free）。撃つ・発動待ちにするのが fireCost
-  bullet: { name: '弾丸', owner: 'p1', type: 'bullet', cost: 0, fireCost: 1, free: true, dmg: 5, text: '弾倉に装填\n撃つとき（コスト1）\n敵に5ダメージ' },
+  // ---- 1P ルスカー（弱点を見張って撃つ係。カードは単純にしてある）----
+  // 手札の弾丸は 0 コストで弾倉に入る。撃つのが fireCost
+  bullet: { name: '弾丸', owner: 'p1', type: 'bullet', cost: 0, fireCost: 1, free: true, dmg: 5, text: '弾倉に装填\n撃つとき（コスト1）\n敵に5ダメージ\n陣の上を通ると強くなる' },
   reload: {
     name: '再型', owner: 'p1', type: 'load', cost: 0, free: true, load: 1,
-    text: '弾丸を1発装填\n行動値を消費しない',
+    text: '弾丸を1発装填',
   },
   guardA: { name: '防御', owner: 'p1', type: 'guard', cost: 1, gain: 5, text: '防御値+5' },
   rapid: { name: '速射', owner: 'p1', type: 'buff', cost: 1, fx: { rapid: 1 }, text: '次に弾丸を撃つとき\n次弾も続けて撃つ' },
-  fateAttack: {
-    name: '運命超過：攻撃', owner: 'p1', type: 'enchant', cost: 1, attr: 'attack',
-    text: '魔法陣のアルカナ\nすべてに攻撃属性\n敵の攻撃カードに+5',
-  },
-  fateGuard: {
-    name: '運命超過：防御', owner: 'p1', type: 'enchant', cost: 1, attr: 'guard',
-    text: '魔法陣のアルカナ\nすべてに防御属性\n敵の防御カードに+5',
-  },
-  fateSpecial: {
-    name: '運命超過：特殊', owner: 'p1', type: 'enchant', cost: 1, attr: 'special',
-    text: '魔法陣のアルカナ\nすべてに特殊属性\n敵の特殊カードに+5',
-  },
   focusA: { name: '集中', owner: 'p1', type: 'focus', cost: 0, fx: { selfCost: 2 }, text: '自分のコスト+2' },
   riposte: {
     name: '受け流し', owner: 'p1', type: 'parry', cost: 1, block: [0, 4], success: { counter: 8 },
@@ -110,24 +116,30 @@ export const CARDS = {
     text: '敵に8ダメージ',
   },
 
-  // ---- 2P ラティシア ----
-  arcana: { name: 'アルカナ', owner: 'p2', type: 'arcana', cost: 0, fireCost: 1, free: true, dmg: 5, text: '魔法陣に充填\n発動待ち（コスト1）で\n敵が使ったカードに5' },
+  // ---- 2P ラティシア（陣の世話係。手札で考えることを多くしてある）----
+  // 手札のアルカナは 0 コストで魔法陣に入る。マスを選んで陣を張るのが fireCost
+  arcana: { name: 'アルカナ', owner: 'p2', type: 'arcana', cost: 0, fireCost: 1, free: true, text: '魔法陣に充填\n使うとき（コスト1）\nマスに陣を張る／直す' },
   astro: {
     name: '占星統治', owner: 'p2', type: 'load', cost: 1, free: true, load: 2,
-    text: 'アルカナを2つ補填\n行動値を消費しない',
+    text: 'アルカナを2つ補填',
   },
   guardB: { name: '防御', owner: 'p2', type: 'guard', cost: 1, gain: 5, text: '防御値+5' },
-  blessDecay: {
-    name: '星霊の加護：崩壊', owner: 'p2', type: 'enchant', cost: 1, ench: 'decay',
-    text: '弾倉の弾すべてに崩壊\n命中後、次の敵の行動まで\n行動ごとに敵に3ダメージ',
+  // 星霊の加護は、マスを選んでその陣に付ける（壊れた陣にも付けられ、直すと効きはじめる）
+  blessPower: {
+    name: '星霊の加護：特攻', owner: 'p2', type: 'enchant', cost: 1, ench: 'power',
+    text: '選んだ陣に特攻\n通る弾丸の火力+3',
+  },
+  blessAmp: {
+    name: '星霊の加護：増幅', owner: 'p2', type: 'enchant', cost: 1, ench: 'amp',
+    text: '選んだ陣に増幅\n通る弾丸の火力×1.5',
   },
   blessResist: {
     name: '星霊の加護：抵抗', owner: 'p2', type: 'enchant', cost: 1, ench: 'resist',
-    text: '弾倉の弾すべてに抵抗\n命中で敵の次の攻撃\nダメージ半減',
+    text: '選んだ陣に抵抗\n届いた敵の攻撃を半減',
   },
-  blessPower: {
-    name: '星霊の加護：特攻', owner: 'p2', type: 'enchant', cost: 1, ench: 'power',
-    text: '弾倉の弾すべてに特攻\n弾丸の攻撃力+3',
+  mend: {
+    name: '星の繕い', owner: 'p2', type: 'mend', cost: 1,
+    text: '壊れていない陣の\n体力をすべて全快',
   },
   focusB: { name: '集中', owner: 'p2', type: 'focus', cost: 0, fx: { selfCost: 2 }, text: '自分のコスト+2' },
   aegis: {
@@ -157,8 +169,8 @@ export const ITEMS = [
 // 弾丸とアルカナは初期デッキに入らない（再型・占星統治で生まれ、使うと捨て札を経てデッキに混ざる）
 const times = (id, n) => Array(n).fill(id);
 export const DECKS = {
-  p1: [...times('reload', 5), ...times('guardA', 5), 'rapid', 'fateAttack', 'fateGuard', 'fateSpecial', 'focusA', 'riposte', 'crowClaw'],
-  p2: [...times('astro', 5), ...times('guardB', 5), 'blessDecay', 'blessResist', 'blessPower', 'focusB', 'aegis', 'resonance', 'echoShield'],
+  p1: [...times('reload', 6), ...times('guardA', 5), ...times('rapid', 2), 'focusA', 'riposte', ...times('crowClaw', 2)],
+  p2: [...times('astro', 5), ...times('guardB', 3), ...times('blessPower', 2), ...times('blessAmp', 2), ...times('blessResist', 2), 'mend', 'focusB', 'aegis', 'resonance', 'echoShield'],
 };
 
 // ターン制で敵のターンが始まるときの2人の掛け合い（仮）。敵が選んだカードの種類で変わり、候補から1つ選ぶ
