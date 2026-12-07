@@ -385,6 +385,8 @@ export class Game {
       if (s.rapid) ev.push(log('速射！'));
       this.fireBullet(s.card, ev, s.crit, s.at);
     }
+    // 最後の弾の数字が消えるまで待ってから敵の行動へ（演出用）
+    ev.push({ type: 'volleyEnd' });
     this.checkOver(ev);
   }
 

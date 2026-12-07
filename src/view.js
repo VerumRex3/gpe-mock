@@ -1775,7 +1775,7 @@ function drawJin(ctx, w, h, j, sel) {
 function drawReticle(ctx, w, h) {
   const cx = w / 2;
   const cy = h / 2;
-  for (const [lw, col] of [[9, 'rgba(20, 16, 30, 0.8)'], [4, '#ffffff']]) {
+  for (const [lw, col] of [[13, 'rgba(20, 16, 30, 0.85)'], [6, '#ffffff']]) {
     ctx.lineWidth = lw;
     ctx.strokeStyle = col;
     ctx.beginPath();
@@ -2144,7 +2144,7 @@ function drawTitle(ctx, w, h, ready) {
   ctx.fillText('BATTLE MOCK', w / 2, 330);
   ctx.font = font(30, 500);
   ctx.fillStyle = '#b9d3d8';
-  ctx.fillText('二人モード（1ターン30秒・1P はマウス）　戦闘モック v0.39', w / 2, 398);
+  ctx.fillText('二人モード（1ターン30秒・1P はマウス）　戦闘モック v0.40', w / 2, 398);
   ctx.font = font(22, 500);
   ctx.fillStyle = '#93abb1';
   // v0.35（2026-11-06 会議）: マルチを優先し、一人モードの更新は v0.34 で止める
@@ -2547,7 +2547,7 @@ export class View {
     this.aimArrow = canvasPlane(44, 38, drawAimArrow, { layer: L.fx });
     this.aimArrow.mesh.visible = false;
     this.aimHint = canvasPlane(900, 44, null, { layer: L.fx });
-    at(this.aimHint.mesh, JIN.cx, 520);
+    at(this.aimHint.mesh, JIN.cx, 450);
     this.aimHint.mesh.visible = false;
     this.scene.add(this.aimArrow.mesh, this.aimHint.mesh);
     this.weakCue = canvasPlane(240, 240, drawWeakCue, { layer: L.fx });
@@ -2799,7 +2799,7 @@ export class View {
 
   // 弱点以外を撃った: 狙った所に小さな跡
   shotMark(at) {
-    this.ring(at.x, at.top, '#ffffff', 0.45);
+    this.ring(at.x, at.top, '#ffffff', 0.8);
   }
 
   // 弱点を撃ち抜いた
@@ -3172,7 +3172,7 @@ export class View {
         if (e.blocked) this.popText(p.x - 90, p.top - 50, `防御 -${e.blocked}`, C.block, 28);
         const big = e.amount >= 20;
         const col = e.crit ? C.gold : e.dot ? '#d8b8ff' : e.amount > 0 ? '#ffffff' : '#9aa4b0';
-        if (e.crit) this.popText(p.x, p.top - 95, 'CRITICAL!', C.gold, 46);
+        if (e.crit && e.amount > 0) this.popText(p.x, p.top - 95, 'CRITICAL!', C.gold, 46);
         this.popText(p.x + (Math.random() - 0.5) * 70, p.top, String(e.amount), col, e.crit ? 96 : big ? 84 : e.dot ? 48 : 60);
         if (e.amount > 0) this.hitFx(e.target);
         await this.wait(e.target === 'enemy' ? 170 : 280);
@@ -3287,7 +3287,11 @@ export class View {
         this.drawVolley(e.list);
         return;
       case 'volley':
+        this.shotSeq = 0;
         await this.banner('攻撃フェーズ', `発射待ちの弾 ${e.n}発`, '#ffe9a8', 320);
+        return;
+      case 'volleyEnd':
+        await this.wait(650);
         return;
       case 'shot':
         this.drawStocks();
@@ -3462,6 +3466,8 @@ export class View {
       return this.tween(b.mesh.position, { x, y: H - topAt(x) }, ms, ease);
     };
     const slots = [...new Set(e.steps.map((st) => st.slot))];
+    // 続けて飛ぶ弾の数字が重ならないよう、1発ごとに高さを変える
+    const lift = ((this.shotSeq = (this.shotSeq ?? 0) + 1) % 2 === 0) ? 52 : 0;
     for (const slot of slots) {
       const steps = e.steps.filter((st) => st.slot === slot);
       const x = jinX(slot);
@@ -3469,7 +3475,7 @@ export class View {
       const col = ENCH_COL[steps.at(-1).id];
       this.ring(x, JIN.cy, col, 0.9);
       this.ring(x, topAt(x), col, 0.5);
-      this.popText(x, topAt(x) - 62, `${steps.map((st) => st.text).join(' ')} ▶ ${steps.at(-1).value}`, e.crit ? C.gold : '#ffffff', e.crit ? 40 : 34);
+      this.popText(x, topAt(x) - 62 - lift, `${steps.map((st) => st.text).join(' ')} ▶ ${steps.at(-1).value}`, e.crit ? C.gold : '#ffffff', e.crit ? 40 : 34);
       await this.wait(90);
     }
     await fly(to.x, 'in');

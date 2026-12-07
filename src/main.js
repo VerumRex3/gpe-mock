@@ -186,9 +186,10 @@ function aimAction(act) {
   }
   const a = aim;
   const res = a.kind === 'arcana' ? game.useStock('p2', { slot: a.slot }) : game.playCard('p2', a.handSlot, { slot: a.slot });
-  if (!res) return setAim(null);
-  if (res.error) return view.denyJin(a.slot, res.error);
+  // 使えなかったときもマス選びは閉じる（v0.39 までは開いたままで、次のキーが手札のカードに効いてしまうことがあった）
   setAim(null);
+  if (!res) return;
+  if (res.error) return view.denyJin(a.slot, res.error);
   if (a.kind === 'bless') view.cardPlayed('p2', a.handSlot, res.card, a.slot);
   commit(res);
 }
