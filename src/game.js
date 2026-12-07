@@ -94,6 +94,8 @@ export class Game {
     this.items = ITEMS.map((it) => ({ ...it, used: false }));
     // 敵と味方の間のマス（左＝味方側が 0）。null か、陣 { hp, maxHp, buffs: [加護の id] }。hp 0 は壊れた陣（バフは残るが効かない）
     this.jins = Array(RULES.jin.slots).fill(null);
+    // v0.39: ルスカーが準備フェーズ中に撃つ予約をした弾 { card, crit, at }。攻撃フェーズ（2人ともターン終了か時間切れ）でまとめて飛ぶ
+    this.volley = [];
     this.undoStack = [];
   }
 
@@ -311,8 +313,9 @@ export class Game {
     this.pile(pid).discard.push(card);
   }
 
-  // 弾倉・魔法陣を使う。ルスカーは次弾を撃ち（opt.crit = 弱点が出ている間に撃った）、
+  // 弾倉・魔法陣を使う。ルスカーは次弾を撃つ予約をし（opt.crit = 弱点を撃ち抜いた、opt.at = 狙った所）、
   // ラティシアはアルカナ1つで opt.slot のマスに陣を張る／直す（省くと defaultJinSlot）
+  // v0.39: 弾はその場では飛ばず、攻撃フェーズで予約した順に飛ぶ。陣のバフはそのときの陣から受ける
   useStock(pid, opt = {}) {
     if (!this.canAct(pid)) return null;
     const p = this.players[pid];
@@ -324,10 +327,17 @@ export class Game {
       // 撃った弾は取り消せない（弱点のタイミングを外したら戻してやり直す、ができてしまうため）。それより前の行動も戻せなくなる
       this.undoStack = [];
       p.cost -= cost;
-      const { card } = p.stock.pop();
-      ev.push(log(opt.crit ? 'ルスカー 弱点を撃ち抜いた！' : 'ルスカー 弾丸を撃った'));
-      this.fireBullet(card, ev, !!opt.crit);
-      this.fireRapid(ev, !!opt.crit);
+      const crit = !!opt.crit;
+      const at = opt.at ?? null;
+      this.volley.push({ card: p.stock.pop().card, crit, at });
+      // 速射: 弾倉に次弾があれば、それも一緒に予約する（クリティカルも一緒に乗る）
+      if (p.rapid) {
+        p.rapid--;
+        ev.push({ type: 'status', target: 'p1' });
+        if (p.stock.length) this.volley.push({ card: p.stock.pop().card, crit, at, rapid: true });
+      }
+      ev.push({ type: 'reserve', crit, n: this.volley.length, list: this.volley.map((v) => v.crit) },
+        log(crit ? 'ルスカー 弱点を撃ち抜いた！（発射待ち）' : 'ルスカー 弾丸を撃った（発射待ち）'));
     } else {
       const slot = opt.slot ?? this.defaultJinSlot();
       const err = this.checkJin(slot);
@@ -349,10 +359,10 @@ export class Game {
     return { events: ev };
   }
 
-  fireBullet(card, ev, crit = false) {
+  fireBullet(card, ev, crit = false, at = null) {
     const p1 = this.players.p1;
     const { dmg, steps } = this.shotDamage(card, crit);
-    ev.push({ type: 'shot', card, crit, steps, base: card.dmg * (crit ? RULES.crit.dmgMul : 1) });
+    ev.push({ type: 'shot', card, crit, steps, at, base: card.dmg * (crit ? RULES.crit.dmgMul : 1) });
     this.hitEnemy(dmg + p1.nextBonus, ev, { crit });
     if (p1.nextBonus) {
       p1.nextBonus = 0;
@@ -361,15 +371,29 @@ export class Game {
     this.pile('p1').discard.push(card);
   }
 
-  // 速射: 弾丸を撃ったとき、弾倉に次弾があれば続けて撃つ
-  fireRapid(ev, crit = false) {
-    const p1 = this.players.p1;
-    if (!p1.rapid) return;
-    p1.rapid--;
-    ev.push({ type: 'status', target: 'p1' });
-    if (!p1.stock.length || this.enemy.hp <= 0) return;
-    ev.push(log('速射！'));
-    this.fireBullet(p1.stock.pop().card, ev, crit);
+  // 攻撃フェーズ（v0.39）: 予約した弾を順に撃つ。敵が倒れたら残りは撃たずに捨て札へ
+  fireVolley(ev) {
+    const shots = this.volley;
+    this.volley = [];
+    if (!shots.length) return;
+    ev.push({ type: 'volley', n: shots.length });
+    for (const s of shots) {
+      if (this.enemy.hp <= 0) {
+        this.pile('p1').discard.push(s.card);
+        continue;
+      }
+      if (s.rapid) ev.push(log('速射！'));
+      this.fireBullet(s.card, ev, s.crit, s.at);
+    }
+    this.checkOver(ev);
+  }
+
+  // 2人ともターン終了した（か時間切れ）: 攻撃フェーズで予約した弾を撃ってから、敵の行動へ
+  startEnemyTurn(ev) {
+    this.fireVolley(ev);
+    if (this.over) return;
+    this.enemyActsLeft = this.enemy.frenzy ? RULES.turn.frenzyEnemyActs : RULES.turn.enemyActs;
+    this.enemyPending = true;
   }
 
   // 引き直しはコストも行動値も使わない。そのかわり、ターン制は1ターンに1回、行動値制は敵が次に行動するまでに1回
@@ -399,8 +423,8 @@ export class Game {
   // 敵が次に行動するまでの間、行動の直前の状態を積んでおく。取り消せるのは一番新しい行動だけで、それが自分の行動のとき
   // 一人モードでは操作する人が1人なので、誰の行動でも 'solo' として積む。二人モードのアイテムは 'item' で、どちらも取り消せない
   saveUndo(who) {
-    const { round, avMax, av, enemy, players, shared, items, ended, rerolled, pool, lastActor, jins } = this;
-    this.undoStack.push({ who: this.solo ? 'solo' : who, state: structuredClone({ round, avMax, av, enemy, players, shared, items, ended, rerolled, pool, lastActor, jins }) });
+    const { round, avMax, av, enemy, players, shared, items, ended, rerolled, pool, lastActor, jins, volley } = this;
+    this.undoStack.push({ who: this.solo ? 'solo' : who, state: structuredClone({ round, avMax, av, enemy, players, shared, items, ended, rerolled, pool, lastActor, jins, volley }) });
   }
 
   // ---------------- ターン制
@@ -412,11 +436,8 @@ export class Game {
     this.saveUndo(pid);
     if (pid !== 'solo') this.ended[pid] = true;
     const all = pid === 'solo' || this.alivePids().every((q) => this.ended[q]);
-    const ev = [log(pid === 'solo' ? 'ターン終了' : `${NAME[pid]} ターン終了`), { type: 'turnEnd', pid, all }];
-    if (all) {
-      this.enemyActsLeft = this.enemy.frenzy ? RULES.turn.frenzyEnemyActs : RULES.turn.enemyActs;
-      this.enemyPending = true;
-    }
+    const ev = [log(pid === 'solo' ? 'ターン終了' : `${NAME[pid]} ターン終了`), { type: 'turnEnd', pid, all, volley: all ? this.volley.length : 0 }];
+    if (all) this.startEnemyTurn(ev);
     return { events: ev };
   }
 
@@ -424,9 +445,9 @@ export class Game {
   timeUp() {
     if (!this.turnBased || this.over || this.enemyPending || !this.alivePids().length) return null;
     for (const pid of this.alivePids()) this.ended[pid] = true;
-    this.enemyActsLeft = this.enemy.frenzy ? RULES.turn.frenzyEnemyActs : RULES.turn.enemyActs;
-    this.enemyPending = true;
-    return { events: [log('時間切れ'), { type: 'turnEnd', all: true, timeUp: true }] };
+    const ev = [log('時間切れ'), { type: 'turnEnd', all: true, timeUp: true, volley: this.volley.length }];
+    this.startEnemyTurn(ev);
+    return { events: ev };
   }
 
   // ターン終了を押した人も、相方が押す前なら取り消せる（canAct は終了後 false になるので別に見る）

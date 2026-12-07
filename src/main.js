@@ -7,7 +7,6 @@ const KEYMAP = {
   KeyA: ['p1', 'left'],
   KeyD: ['p1', 'right'],
   Space: ['p1', 'use'],
-  KeyW: ['p1', 'stock'],
   KeyS: ['p1', 'reroll'],
   ShiftLeft: ['p1', 'undo'],
   KeyE: ['p1', 'end'],
@@ -77,13 +76,13 @@ let lastBanterKind = null;
 // ---- v0.38（資料「戦闘システムまとめ」）: 1ターン 30 秒・弱点・陣のマス選び。二人モード（ターン制）だけ
 // clock: ターンの残り時間（味方の番の間だけ減る。敵の行動中・パリィ中・ヘルプを開いている間は止まる）
 const clock = { left: 0 };
-// weak: 敵の弱点。idle（出ていない）→ cue（予兆）→ show（見えている）→ grace（消えた直後。まだクリティカルになる）→ idle
-// t はその状態の残り時間、pos は敵のどこに出すか（見た目だけ。狙いは付けない）
-const weak = { state: 'idle', t: 0, pos: { x: 0, y: 0 } };
+// weak: 敵の弱点。idle（出ていない）→ cue（予兆。RULES.weak.cueMs が 0 なら飛ばす）→ show（見えている）→ grace（消えた直後。まだクリティカルになる）→ idle
+// t はその状態の残り時間、pos は敵のどこに出すか（-1..1）。times はこのターンに弱点が出る時刻（ターン開始からの ms）、next は次に出す番
+// v0.39: 1ターンに RULES.weak.perTurn 回だけ、30 秒全体にばらけて出る。マウスの照準を合わせてクリックするとクリティカル
+const weak = { state: 'idle', t: 0, pos: { x: 0, y: 0 }, times: [], next: 0 };
 // aim: ラティシアがマスを選んでいる間 { kind: 'arcana'（陣を張る）| 'bless'（加護を付ける）, slot, handSlot, id }
 let aim = null;
 const timed = () => game.turnBased && !game.solo;
-const between = ([a, b]) => a + Math.random() * (b - a);
 
 function setAim(a) {
   aim = a;
@@ -91,29 +90,40 @@ function setAim(a) {
 }
 
 function beginTurn() {
+  const w = RULES.weak;
   clock.left = RULES.turn.timeLimitMs;
+  // 30 秒の頭と終わりを除いた時間を perTurn 等分し、区間ごとにランダムな時刻を1つ
+  const span = (RULES.turn.timeLimitMs - w.leadMs - w.tailMs) / w.perTurn;
+  weak.times = Array.from({ length: w.perTurn }, (_, i) => w.leadMs + span * i + Math.random() * Math.max(0, span - w.showMs - w.graceMs));
+  weak.next = 0;
   weak.state = 'idle';
-  weak.t = between(RULES.weak.firstMs);
+  weak.t = 0;
   setAim(null);
 }
 
-function tickWeak(dt) {
+// 弱点の状態を進める。elapsed はターン開始からの経過 ms
+function tickWeak(dt, elapsed) {
   const w = RULES.weak;
-  weak.t -= dt;
-  while (weak.t <= 0) {
-    if (weak.state === 'idle') {
-      weak.state = 'cue';
-      weak.t += w.cueMs;
+  if (weak.state === 'idle') {
+    const at = weak.times[weak.next];
+    if (at != null && elapsed >= at - w.cueMs) {
+      weak.next++;
       weak.pos = { x: Math.random() * 2 - 1, y: Math.random() * 2 - 1 };
-    } else if (weak.state === 'cue') {
-      weak.state = 'show';
-      weak.t += w.showMs;
-    } else if (weak.state === 'show') {
-      weak.state = 'grace';
-      weak.t += w.graceMs;
-    } else {
-      weak.state = 'idle';
-      weak.t += between(w.gapMs);
+      weak.state = w.cueMs > 0 ? 'cue' : 'show';
+      weak.t = w.cueMs > 0 ? w.cueMs : w.showMs;
+    }
+  } else {
+    weak.t -= dt;
+    while (weak.state !== 'idle' && weak.t <= 0) {
+      if (weak.state === 'cue') {
+        weak.state = 'show';
+        weak.t += w.showMs;
+      } else if (weak.state === 'show') {
+        weak.state = 'grace';
+        weak.t += w.graceMs;
+      } else {
+        weak.state = 'idle';
+      }
     }
   }
   const dur = { cue: w.cueMs, show: w.showMs }[weak.state];
@@ -125,12 +135,13 @@ view.onFrame = (dt) => {
   if (!timed()) return view.setClock(null);
   const on = mode === 'player' && !view.helpOpen;
   if (on) {
-    tickWeak(dt);
     clock.left -= dt;
+    tickWeak(dt, RULES.turn.timeLimitMs - clock.left);
   } else if (mode !== 'player') {
     view.setWeak('idle', 0, weak.pos);
   }
   view.setClock(mode === 'player' ? Math.max(0, clock.left) : null, RULES.turn.timeLimitMs);
+  view.setReticle(on && game.canAct('p1'));
   if (on && clock.left <= 0) timeUp();
 };
 
@@ -192,6 +203,13 @@ function commit(res) {
 view.bindGame(game, cursor);
 view.setPhase('title');
 view.showTitle(startReady);
+
+// v0.39: ルスカーはマウスで照準を合わせ、クリックで撃つ予約をする（二人モードの準備フェーズの間だけ）
+view.onShoot = (pt) => {
+  if (mode !== 'player' || game.solo || view.helpOpen) return false;
+  playerAction('p1', 'stock', pt);
+  return true;
+};
 
 window.addEventListener('keydown', (e) => {
   if (e.code === 'KeyH' || (e.code === 'Escape' && view.helpOpen)) {
@@ -332,9 +350,12 @@ function playerAction(pid, act, arg) {
     }
     view.cardPlayed(pid, slot, res.card);
   } else if (act === 'stock') {
-    // 弱点が見えている間（と消えた直後）に撃てばクリティカル。1回の弱点でクリティカルになるのは1発（速射の次弾は一緒に乗る）
-    const crit = pid === 'p1' && timed() && (weak.state === 'show' || weak.state === 'grace');
-    res = game.useStock(pid, { crit });
+    // 弱点が見えている間（と消えた直後）に、照準を弱点に合わせて撃てばクリティカル。1回の弱点でクリティカルになるのは1発
+    // （速射の次弾は一緒に乗る）。arg は狙った所 { x, top }（1920×1080 換算）。省くと弱点の真ん中を狙ったことにする（確認用）
+    const at = arg ?? (weak.state === 'idle' ? null : view.weakAt);
+    const near = at && Math.hypot(at.x - view.weakAt.x, at.top - view.weakAt.top) <= RULES.weak.hitR;
+    const crit = pid === 'p1' && timed() && (weak.state === 'show' || weak.state === 'grace') && !!near;
+    res = game.useStock(pid, { crit, at });
     if (!res) return;
     if (res.error) {
       view.denyStock(pid, res.error);
@@ -342,8 +363,9 @@ function playerAction(pid, act, arg) {
     }
     if (crit) {
       weak.state = 'idle';
-      weak.t = between(RULES.weak.gapMs);
       view.weakHit();
+    } else if (at) {
+      view.shotMark(at);
     }
   } else if (act === 'undo') {
     res = game.undo(pid);

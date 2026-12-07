@@ -30,7 +30,7 @@ const PCOL = { p1: C.p1, p2: C.p2 };
 const PDARK = { p1: C.p1Dark, p2: C.p2Dark };
 const PLIGHT = { p1: C.p1Light, p2: C.p2Light };
 export const KEYS = {
-  p1: { move: 'A / D', use: 'SPACE', stock: 'W', reroll: 'S', undo: '左Shift', end: 'E' },
+  p1: { move: 'A / D', use: 'SPACE', stock: 'クリック', reroll: 'S', undo: '左Shift', end: 'E' },
   p2: { move: '← / →', use: 'ENTER', stock: '↑', reroll: '↓', undo: 'BackSpace', end: '/' },
 };
 // 一人モードは1人で全部を操作する。弾丸とアルカナはキャラごとにキーを分ける
@@ -117,14 +117,14 @@ function helpRows() {
   const j = RULES.jin;
   return [
     ['目的', '灯火の翼竜の HP を0にするか、上に並ぶ敵の攻撃カード（赤）をすべて破壊すれば勝ち。2人とも倒れたら負け。'],
-    ['役割', 'ルスカー（1P）は敵の弱点を見張って弾丸を撃つ係。ラティシア（2P）は敵と味方の間のマスに「陣」を張り、加護を付けて世話をする係。'],
-    ['ターン', `1ターンは${t.timeLimitMs / 1000}秒。2人とも好きな順に、好きなだけカードを使える（使ったその場で発動）。2人とも「ターン終了」（1P ${KEYS.p1.end}、2P ${KEYS.p2.end}）を押すか時間が切れると、敵が${t.enemyActs}回行動して（激昂後は${t.frenzyEnemyActs}回）次のターンになる。敵の行動中は時間は進まない。`],
+    ['役割', 'ルスカー（1P）はマウスで敵の弱点を狙って弾丸を撃つ係。ラティシア（2P）はキーボードで、敵と味方の間のマスに「陣」を張り、加護を付けて世話をする係。'],
+    ['ターン', `準備フェーズ（${t.timeLimitMs / 1000}秒）→ 攻撃フェーズ → 敵の行動。準備フェーズでは2人とも好きな順に、好きなだけカードを使える。2人とも「ターン終了」（1P ${KEYS.p1.end}、2P ${KEYS.p2.end}）を押すか時間が切れると攻撃フェーズになり、撃った弾がまとめて飛ぶ。そのあと敵が${t.enemyActs}回行動して（激昂後は${t.frenzyEnemyActs}回）次のターンになる。`],
     ['手札・コスト', `ターン開始時に手札を捨てて1人${t.handSize}枚引く。カードを使うと空いた枠にすぐ1枚引く。引き直しは1ターンに1回。コストはターン開始時に戻り、1ターン目は ${t.cost}、以後毎ターン +${t.costStep}（最大 ${t.costMax}）。`],
     ['陣（ラティシア）', `占星統治で魔法陣にアルカナを2つ補填（最大${RULES.stockMax}）。${k2.stock} を押してマスを選ぶ（${k2.move} で選び、${k2.use} で決定、${k2.undo} でやめる）と、アルカナ1つ・コスト${CARDS.arcana.fireCost}でそのマスに陣を張る。陣の体力は${j.hp}。壊れた陣に使うと直り、減った陣に使うと全快する。`],
     ['陣の守り', '敵の攻撃は、敵に近い陣（右）から順に受け止め、余りが次の陣、最後にキャラへ届く。陣だけで完全に防ぐと、敵が使ったカードに、受け止めた分のダメージが入る。カードの HP が0になると破壊され、次から使われない。'],
     ['星霊の加護', `加護のカードを使ってマスを選ぶと、その陣に付く（1つの陣に${j.maxBuffs}つまで）。特攻＝上を通る弾丸の火力+3（重ねられる）、増幅＝火力×1.5、抵抗＝届いた敵の攻撃を半減。増幅と抵抗は1つの陣に1つまでで、1発・1回の攻撃につき1回だけ効く（増幅は一番敵側の陣、抵抗は最初に届いた陣）。陣が壊れると加護は効かなくなり、直すとまた効く。`],
-    ['弾丸（ルスカー）', `再型で弾倉に1発装填（最大${RULES.stockMax}）。${k1.stock} で撃つ（コスト${CARDS.bullet.fireCost}）。弾丸は陣の上を左から順に通り、加護を拾って強くなる（5 → +3 → +3 → ×1.5 ＝ 16）。撃った弾は取り消せない。`],
-    ['弱点', `ターン中、数秒おきに敵のどこかに弱点が出る。輪が縮む予兆（${w.cueMs / 1000}秒）のあと、${w.showMs / 1000}秒だけ光る。光っている間に撃つとクリティカルで、弾丸の火力が${RULES.crit.dmgMul}倍、陣の加護の効果も${RULES.crit.buffMul}倍（+3 → +6、×1.5 → ×2）。1回の弱点でクリティカルになるのは1発（速射の次弾は一緒に乗る）。`],
+    ['弾丸（ルスカー）', `再型で弾倉に1発装填（最大${RULES.stockMax}）。マウスで照準を動かし、クリックで撃つ（コスト${CARDS.bullet.fireCost}）。撃った弾は「発射待ち」になり、攻撃フェーズで撃った順に飛ぶ。弾丸は陣の上を左から順に通り、そのときの陣の加護を拾って強くなる（5 → +3 → +3 → ×1.5 ＝ 16）。なので、陣を待たずにいつ撃ってもよい。撃った弾は取り消せない。`],
+    ['弱点', `準備フェーズの${t.timeLimitMs / 1000}秒のうちに${w.perTurn}回、敵のどこかに弱点が${w.showMs / 1000}秒だけ光る（いつ出るかは毎ターン変わる）。光っている間に照準を弱点に合わせてクリックするとクリティカルで、弾丸の火力が${RULES.crit.dmgMul}倍、陣の加護の効果も${RULES.crit.buffMul}倍（+3 → +6、×1.5 → ×2）。1回の弱点でクリティカルになるのは1発（速射の次弾は一緒に乗る）。`],
     ['取り消し', `1P は ${KEYS.p1.undo}、2P は ${KEYS.p2.undo}。敵が行動するまで、自分の直前の行動を取り消せる（相方がそのあとに行動していたら不可）。時間は戻らない。`],
     ['パリィ', 'パリィカードを使うと「構え」になり、次の敵の攻撃カードでバーが出る。中央で止めるほど防御値が大きく、ピンクの範囲なら成功効果も発動。防御値は、陣を抜けてきたダメージを HP より先に受ける。'],
     ['アイテム（仮）', `${ITEM_KEYS.join('／')} キーで使う。各1戦に1回。闘志の香＝ルスカーの次の攻撃+6、守りの護符＝2人とも防御+6、魔力の結晶＝2人ともコスト+${ITEMS[2].fx.costAll}。`],
@@ -1771,6 +1771,49 @@ function drawJin(ctx, w, h, j, sel) {
   }
 }
 
+// ルスカーの照準: 白い十字と輪（明るい背景でも見えるよう濃い縁つき）
+function drawReticle(ctx, w, h) {
+  const cx = w / 2;
+  const cy = h / 2;
+  for (const [lw, col] of [[9, 'rgba(20, 16, 30, 0.8)'], [4, '#ffffff']]) {
+    ctx.lineWidth = lw;
+    ctx.strokeStyle = col;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 30, 0, Math.PI * 2);
+    ctx.moveTo(cx - 52, cy); ctx.lineTo(cx - 14, cy);
+    ctx.moveTo(cx + 14, cy); ctx.lineTo(cx + 52, cy);
+    ctx.moveTo(cx, cy - 52); ctx.lineTo(cx, cy - 14);
+    ctx.moveTo(cx, cy + 14); ctx.lineTo(cx, cy + 52);
+    ctx.stroke();
+  }
+  ctx.fillStyle = '#ff5a3c';
+  ctx.beginPath();
+  ctx.arc(cx, cy, 4, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+// 発射待ちの弾の列（ルスカーの頭上）
+function drawVolleyRow(ctx, w, h, list) {
+  rr(ctx, 2, 4, w - 4, h - 8, 18);
+  ctx.fillStyle = 'rgba(30, 22, 52, 0.82)';
+  ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.font = font(22);
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('発射待ち', 18, h / 2 + 1);
+  list.slice(0, 8).forEach((crit, i) => {
+    ctx.save();
+    ctx.translate(130 + i * 28, h / 2);
+    if (crit) {
+      ctx.shadowColor = '#ffd86a';
+      ctx.shadowBlur = 12;
+    }
+    drawBulletShape(ctx, 0, 0, crit ? 0.42 : 0.36);
+    ctx.restore();
+  });
+}
+
 // 弱点の予兆: 縮んでいく輪
 function drawWeakCue(ctx, w, h) {
   // 明るい背景でも見えるよう、濃い縁の上に赤い破線を重ねる
@@ -2035,7 +2078,7 @@ function roleBox(ctx, x, y, pid, ready) {
   return drawKeyBox(ctx, x, y, 480, {
     title: `${LABEL[pid]}  ${NAME[pid]}`, col: PCOL[pid], light: PLIGHT[pid],
     rows: [
-      [k.move, 'カード選択'], [k.use, 'カードを使う／パリィを止める'], [k.stock, pid === 'p1' ? '弾丸を撃つ（弱点が光った瞬間に）' : 'アルカナで陣を張る／直す'],
+      [k.move, 'カード選択'], [k.use, 'カードを使う／パリィを止める'], [k.stock, pid === 'p1' ? '弾丸を撃つ（光った弱点を狙う）' : 'アルカナで陣を張る／直す'],
       [k.reroll, TURN ? '手札を引き直す（1ターン1回）' : '手札を引き直す'], [k.undo, '直前の行動を取り消す'], ...(TURN ? [[k.end, 'ターン終了']] : []),
     ],
     tagline: pid === 'p1' ? '弱点を見張って、弾丸を撃ち込む' : '陣を張って守り、加護で弾丸を強くする',
@@ -2101,7 +2144,7 @@ function drawTitle(ctx, w, h, ready) {
   ctx.fillText('BATTLE MOCK', w / 2, 330);
   ctx.font = font(30, 500);
   ctx.fillStyle = '#b9d3d8';
-  ctx.fillText('二人モード（ターン制・1ターン30秒）　戦闘モック v0.38', w / 2, 398);
+  ctx.fillText('二人モード（1ターン30秒・1P はマウス）　戦闘モック v0.39', w / 2, 398);
   ctx.font = font(22, 500);
   ctx.fillStyle = '#93abb1';
   // v0.35（2026-11-06 会議）: マルチを優先し、一人モードの更新は v0.34 で止める
@@ -2303,6 +2346,8 @@ export class View {
     await loadFonts();
     this.build();
     this.renderer.domElement.addEventListener('pointerdown', (e) => this.onPointer(e));
+    this.renderer.domElement.addEventListener('pointermove', (e) => this.onPointerMove(e));
+    this.onShoot = null; // main.js: 準備フェーズのクリック（ルスカーが撃つ）。受けたら true
     let last = performance.now();
     const loop = (now) => {
       const dt = Math.min(50, now - last);
@@ -2510,6 +2555,15 @@ export class View {
     this.weakCue.mesh.visible = this.weakMark.mesh.visible = false;
     this.weakAt = { x: POS.enemy.x, top: POS.enemy.top };
     this.scene.add(this.weakCue.mesh, this.weakMark.mesh);
+    // v0.39: ルスカーの照準（マウスに付いて動く）と、発射待ちの弾
+    this.reticle = canvasPlane(120, 120, drawReticle, { layer: L.popup - 1 });
+    this.reticle.mesh.visible = false;
+    this.mouse = { x: POS.enemy.x, top: POS.enemy.top };
+    this.volleyPlane = canvasPlane(360, 64, null, { layer: L.charUi + 1 });
+    at(this.volleyPlane.mesh, POS.p1.x + 40, 300);
+    this.volleyPlane.mesh.visible = false;
+    this.volleyDisp = [];
+    this.scene.add(this.reticle.mesh, this.volleyPlane.mesh);
     // 残り時間: 秒数の札と、減っていくバー（バーは毎フレーム動くので、canvas ではなく板の伸び縮みで出す）
     this.clockPlane = canvasPlane(140, 56, null, { layer: L.header + 2 });
     at(this.clockPlane.mesh, CLOCK.x, CLOCK.top);
@@ -2722,6 +2776,32 @@ export class View {
     }
   }
 
+  // 照準を出すか（準備フェーズでルスカーが動けるときだけ）。出している間はマウスのカーソルを消す
+  setReticle(on) {
+    if (this.reticle.mesh.visible === on) return;
+    this.reticle.mesh.visible = on;
+    this.renderer.domElement.style.cursor = on ? 'none' : '';
+  }
+
+  onPointerMove(e) {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    this.mouse = { x: ((e.clientX - rect.left) / rect.width) * W, top: ((e.clientY - rect.top) / rect.height) * H };
+    at(this.reticle.mesh, this.mouse.x, this.mouse.top);
+  }
+
+  // 発射待ちの弾（金色＝クリティカル）。list は crit の並び
+  drawVolley(list = this.volleyDisp) {
+    this.volleyDisp = list;
+    this.volleyPlane.mesh.visible = list.length > 0;
+    if (!list.length) return;
+    this.volleyPlane.draw((ctx, w, h) => drawVolleyRow(ctx, w, h, list));
+  }
+
+  // 弱点以外を撃った: 狙った所に小さな跡
+  shotMark(at) {
+    this.ring(at.x, at.top, '#ffffff', 0.45);
+  }
+
   // 弱点を撃ち抜いた
   weakHit() {
     this.weakCue.mesh.visible = this.weakMark.mesh.visible = false;
@@ -2850,6 +2930,7 @@ export class View {
     this.aim = null;
     this.aimArrow.mesh.visible = this.aimHint.mesh.visible = false;
     this.setWeak('idle', 0, { x: 0, y: 0 });
+    this.drawVolley([]);
     this.syncDisp();
     this.applyMode();
     for (const pid of PIDS) {
@@ -3201,8 +3282,16 @@ export class View {
         await this.wait(120);
         return;
       }
+      case 'reserve':
+        this.drawStocks();
+        this.drawVolley(e.list);
+        return;
+      case 'volley':
+        await this.banner('攻撃フェーズ', `発射待ちの弾 ${e.n}発`, '#ffe9a8', 320);
+        return;
       case 'shot':
         this.drawStocks();
+        this.drawVolley(this.volleyDisp.slice(1));
         await this.shotFx(e);
         return;
       case 'broken':
@@ -3250,7 +3339,7 @@ export class View {
         this.drawAction();
         this.drawStocks();
         this.refreshHands();
-        if (e.all) await this.banner(e.timeUp ? '時間切れ' : 'ターン終了', '翼竜が動く！', '#ff8f7a', 380);
+        if (e.all) await this.banner(e.timeUp ? '時間切れ' : 'ターン終了', e.volley ? '攻撃フェーズへ' : '翼竜が動く！', '#ff8f7a', 380);
         return;
       case 'newTurn':
         this.drawAction();
@@ -3350,7 +3439,8 @@ export class View {
   // 弾丸: ルスカーから翼竜へ、陣の上を左から順に通って飛ぶ。加護の付いた陣の上で、拾った分と途中の値を出す
   async shotFx(e) {
     const from = { x: POS.p1.x + 70, top: POS.p1.feet - 150 };
-    const to = this.targetPoint('enemy');
+    const center = this.targetPoint('enemy');
+    const to = e.at && Math.hypot(e.at.x - center.x, e.at.top - center.top) < 300 ? e.at : center;
     const topAt = (x) => from.top + ((to.top - from.top) * (x - from.x)) / (to.x - from.x);
     const b = canvasPlane(90, 40, (ctx) => {
       if (e.crit) {
@@ -3716,6 +3806,7 @@ export class View {
     const x = ((e.clientX - rect.left) / rect.width) * W;
     const top = ((e.clientY - rect.top) / rect.height) * H;
     if (Math.hypot(x - GEAR.x, top - GEAR.top) < 56) this.toggleHelp();
+    else if (e.button === 0) this.onShoot?.({ x, top });
   }
 }
 

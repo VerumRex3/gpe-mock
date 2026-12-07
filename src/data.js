@@ -61,9 +61,11 @@ export const RULES = {
   // v0.38: 敵と味方の間のマス。アルカナを使うと、選んだマスに「陣」ができる
   // slots = マスの数（資料は 3〜5。図に合わせて 3）、hp = 陣の体力、maxBuffs = 1つの陣に付けられるバフの数
   jin: { slots: 3, hp: 5, maxBuffs: 3 },
-  // 弱点: ターン中、gapMs（幅の中でランダム）おきに敵のどこかに出る。出る前に cueMs の予兆があり、showMs だけ見える
-  // （見えている間と、消えた直後の graceMs に撃てばクリティカル）。最初の1回はターン開始から firstMs 後に予兆が始まる
-  weak: { firstMs: [1200, 2500], gapMs: [2200, 4200], cueMs: 500, showMs: 300, graceMs: 60 },
+  // 弱点（v0.39）: 1ターン（準備フェーズ 30 秒）に perTurn 回、敵のどこかに showMs だけ出る。30 秒の頭 leadMs と終わり tailMs を除いた
+  // 時間を perTurn 等分し、それぞれの区間のランダムな時刻に1回ずつ出す（前半をラティシアの操作に使うと、その間の弱点を取り逃がす）
+  // マウスの照準を弱点の hitR（px、1920×1080 換算）以内に合わせてクリックするとクリティカル（消えた直後の graceMs まで有効）
+  // cueMs は出る前の予兆（縮む輪）。仕組みは残し、ユーザー指定で 0（予兆なし）
+  weak: { perTurn: 4, leadMs: 1500, tailMs: 1500, cueMs: 0, showMs: 300, graceMs: 60, hitR: 75 },
   // クリティカル: 弾丸の火力が dmgMul 倍、陣のバフの効果が buffMul 倍（+3 → +6、×1.5 → ×2）
   crit: { dmgMul: 2, buffMul: 2 },
   parry: {

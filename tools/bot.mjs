@@ -27,10 +27,10 @@ if (over.decks) Object.assign(data.DECKS, over.decks);
 if (over.enemy) for (const [k, v] of Object.entries(over.enemy)) Object.assign(data.ENEMY.cards[k], v);
 
 // crit: 弾丸がクリティカルになる割合（弱点の 0.3 秒に合わせられるか）/ smart: 陣と加護の置き場所を考えるか
-// wait: ルスカーがラティシアの陣を待ってから撃つか / noise: でたらめな手を選ぶ割合
+// noise: でたらめな手を選ぶ割合
 const SKILL = {
-  good: { noise: 0.05, crit: 0.8, smart: true, wait: true, parry: () => 0.6 + Math.random() * 0.4, items: true },
-  novice: { noise: 0.3, crit: 0.3, smart: false, wait: false, parry: () => 0.15 + Math.random() * 0.8, items: false },
+  good: { noise: 0.05, crit: 0.8, smart: true, parry: () => 0.6 + Math.random() * 0.4, items: true },
+  novice: { noise: 0.3, crit: 0.3, smart: false, parry: () => 0.15 + Math.random() * 0.8, items: false },
 };
 
 const rand = (arr) => arr[Math.floor(Math.random() * arr.length)];
@@ -57,11 +57,13 @@ function candidates(g, sk) {
   const out = [];
   const { p1, p2 } = g.players;
   const missing = (pid) => g.players[pid].maxHp - g.players[pid].hp;
-  const jinNeed = g.jins.filter((j) => !j || j.hp < j.maxHp).length;
-  // ラティシアがまだ陣や加護に手を付けられるうちは、ルスカーは撃つのを待つ
-  const p2Busy = g.canAct('p2') && p2.cost >= 1 && (p2.hand.some((c) => c && (c.ench || c.type === 'load') && !g.checkCard('p2', c)) || (p2.stock.length && jinNeed));
+  // v0.39: 弾は攻撃フェーズでまとめて飛ぶので、陣を待たずに撃ってよい。クリティカルは1ターンに弱点の回数（perTurn）まで
   if (g.canAct('p1') && p1.stock.length && p1.cost >= g.fireCost('p1')) {
-    out.push({ s: sk.wait && p2Busy ? 0.6 : 6, f: () => g.useStock('p1', { crit: Math.random() < sk.crit }) });
+    out.push({ s: 6, f: () => {
+      const crit = g.weakLeft > 0 && Math.random() < sk.crit;
+      if (crit) g.weakLeft--;
+      return g.useStock('p1', { crit });
+    } });
   }
   if (g.canAct('p2') && p2.stock.length && p2.cost >= g.fireCost('p2')) {
     const slot = jinSlot(g, sk);
@@ -95,7 +97,7 @@ function candidates(g, sk) {
         case 'mend': s = g.jins.filter((j) => j && j.hp > 0 && j.hp < j.maxHp).length >= 2 ? 5 : 1; break;
         case 'focus': s = 9; break;
         case 'buff':
-          if (c.fx?.rapid) s = p1.stock.length >= 2 ? (sk.wait && p2Busy ? 0.5 : 6.2) : 0.3;
+          if (c.fx?.rapid) s = p1.stock.length >= 2 ? 6.2 : 0.3;
           if (c.fx?.healAll) s = missing('p1') + missing('p2') >= 20 ? 5.5 : 0.3;
           break;
         default: s = 1;
@@ -108,6 +110,7 @@ function candidates(g, sk) {
 }
 
 function playerTurn(g, sk) {
+  g.weakLeft = data.RULES.weak.perTurn; // このターンに残っている弱点の回数
   for (let guard = 0; guard < 80 && !g.over && !g.enemyPending; guard++) {
     if (sk.items) {
       const { p1, p2 } = g.players;
