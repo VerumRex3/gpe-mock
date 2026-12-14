@@ -1,7 +1,7 @@
 // 入力と進行。ルールは game.js、見た目は view.js
 import { Game } from './game.js';
 import { RULES } from './data.js';
-import { View } from './view.js';
+import { View, pickCols } from './view.js';
 
 const KEYMAP = {
   KeyA: ['p1', 'left'],
@@ -22,6 +22,9 @@ const KEYMAP = {
   Digit1: ['item', 'item', 0],
   Digit2: ['item', 'item', 1],
   Digit3: ['item', 'item', 2],
+  Digit4: ['item', 'item', 3],
+  // v0.41: 墓守の枷で山札から選ぶときの「上の行へ」（下の行へは S）
+  KeyW: ['p1', 'up'],
 };
 // 一人モードの戦闘中。手札は 'solo'、弾丸（W）とアルカナ（E）はキャラを直接指す
 const SOLO_KEYMAP = {
@@ -79,7 +82,12 @@ const clock = { left: 0 };
 // weak: 敵の弱点。idle（出ていない）→ cue（予兆。RULES.weak.cueMs が 0 なら飛ばす）→ show（見えている）→ grace（消えた直後。まだクリティカルになる）→ idle
 // t はその状態の残り時間、pos は敵のどこに出すか（-1..1）。times はこのターンに弱点が出る時刻（ターン開始からの ms）、next は次に出す番
 // v0.39: 1ターンに RULES.weak.perTurn 回だけ、30 秒全体にばらけて出る。マウスの照準を合わせてクリックするとクリティカル
-const weak = { state: 'idle', t: 0, pos: { x: 0, y: 0 }, times: [], next: 0 };
+const weak = { state: 'idle', t: 0, pos: { x: 0, y: 0 }, times: [], next: 0, showMs: 0 };
+// v0.41: 視界は良好の集中（ターン開始からの経過 ms で [from, to)）。呼吸を留めての集中は game.players.p1.st.focus
+let sights = [];
+// 墓守の枷で選んでいる山札の位置
+let pickSel = 0;
+let pickDone = null;
 // aim: ラティシアがマスを選んでいる間 { kind: 'arcana'（陣を張る）| 'bless'（加護を付ける）, slot, handSlot, id }
 let aim = null;
 const timed = () => game.turnBased && !game.solo;
@@ -98,7 +106,13 @@ function beginTurn() {
   weak.next = 0;
   weak.state = 'idle';
   weak.t = 0;
+  sights = [];
   setAim(null);
+}
+
+// 集中しているか（弱点が RULES.ruskar.focusMs だけ長く見える）
+function focused(elapsed) {
+  return !!game.players.p1.st.focus || sights.some((s) => elapsed >= s.from && elapsed < s.to);
 }
 
 // 弱点の状態を進める。elapsed はターン開始からの経過 ms
@@ -109,15 +123,16 @@ function tickWeak(dt, elapsed) {
     if (at != null && elapsed >= at - w.cueMs) {
       weak.next++;
       weak.pos = { x: Math.random() * 2 - 1, y: Math.random() * 2 - 1 };
+      weak.showMs = w.showMs + (focused(elapsed) ? RULES.ruskar.focusMs : 0);
       weak.state = w.cueMs > 0 ? 'cue' : 'show';
-      weak.t = w.cueMs > 0 ? w.cueMs : w.showMs;
+      weak.t = w.cueMs > 0 ? w.cueMs : weak.showMs;
     }
   } else {
     weak.t -= dt;
     while (weak.state !== 'idle' && weak.t <= 0) {
       if (weak.state === 'cue') {
         weak.state = 'show';
-        weak.t += w.showMs;
+        weak.t += weak.showMs;
       } else if (weak.state === 'show') {
         weak.state = 'grace';
         weak.t += w.graceMs;
@@ -126,7 +141,7 @@ function tickWeak(dt, elapsed) {
       }
     }
   }
-  const dur = { cue: w.cueMs, show: w.showMs }[weak.state];
+  const dur = { cue: w.cueMs, show: weak.showMs }[weak.state];
   view.setWeak(weak.state, dur ? 1 - weak.t / dur : 0, weak.pos);
 }
 
@@ -154,7 +169,8 @@ function timeUp() {
 }
 
 // ラティシアのマス選びを始める。使えないときは、その場で理由を出す
-function startAim(kind, handSlot, card) {
+// v0.41: 天賦構築で複製した加護はルスカー（pid = 'p1'）もマスを選ぶ
+function startAim(kind, handSlot, card, pid = 'p2') {
   const p = game.players.p2;
   if (kind === 'arcana') {
     const err = !p.stock.length ? 'noArcana' : p.cost < game.fireCost('p2') ? 'cost'
@@ -162,9 +178,9 @@ function startAim(kind, handSlot, card) {
     if (err) return view.denyStock('p2', err);
     setAim({ kind, slot: game.defaultJinSlot() });
   } else {
-    const err = game.checkCard('p2', card);
-    if (err) return view.denyCard('p2', handSlot, err);
-    setAim({ kind, handSlot, id: card.ench, slot: game.defaultBlessSlot(card.ench) });
+    const err = game.checkCard(pid, card);
+    if (err) return view.denyCard(pid, handSlot, err);
+    setAim({ kind, handSlot, id: card.ench, slot: game.defaultBlessSlot(card.ench), pid });
   }
 }
 
@@ -175,9 +191,10 @@ function aimAction(act) {
     setAim({ ...aim, slot });
     return;
   }
+  const pid = aim.pid ?? 'p2';
   if (act === 'end') {
     setAim(null);
-    playerAction('p2', 'end');
+    playerAction(pid, 'end');
     return;
   }
   if (act !== 'use') {
@@ -185,16 +202,21 @@ function aimAction(act) {
     return;
   }
   const a = aim;
-  const res = a.kind === 'arcana' ? game.useStock('p2', { slot: a.slot }) : game.playCard('p2', a.handSlot, { slot: a.slot });
+  const res = a.kind === 'arcana' ? game.useStock('p2', { slot: a.slot }) : game.playCard(pid, a.handSlot, { slot: a.slot });
   // 使えなかったときもマス選びは閉じる（v0.39 までは開いたままで、次のキーが手札のカードに効いてしまうことがあった）
   setAim(null);
   if (!res) return;
   if (res.error) return view.denyJin(a.slot, res.error);
-  if (a.kind === 'bless') view.cardPlayed('p2', a.handSlot, res.card, a.slot);
+  if (a.kind === 'bless') view.cardPlayed(pid, a.handSlot, res.card, a.slot);
   commit(res);
 }
 
 function commit(res) {
+  // 視界は良好: 使ってから sightDelayMs 後に、sightMs のあいだ集中
+  if (res.events?.some((e) => e.type === 'sight')) {
+    const now = RULES.turn.timeLimitMs - clock.left;
+    sights.push({ from: now + RULES.ruskar.sightDelayMs, to: now + RULES.ruskar.sightDelayMs + RULES.ruskar.sightMs });
+  }
   fixCursors();
   view.enqueue(res.events);
   view.refresh();
@@ -246,7 +268,34 @@ function onAction(pid, act, arg) {
     playerAction(pid, act, arg);
   } else if (mode === 'ask') {
     askAction(pid, act, arg);
+  } else if (mode === 'pick') {
+    pickAction(pid, act);
   }
+}
+
+// v0.41: 墓守の枷。ターンの最初に、ルスカーが山札から1枚選ぶ（そのあいだ時間は止まる）
+function runPick() {
+  mode = 'pick';
+  pickSel = 0;
+  view.showPick(game.pickList(), pickSel);
+  return new Promise((r) => { pickDone = r; });
+}
+
+function pickAction(pid, act) {
+  if (pid !== 'p1') return;
+  const list = game.pickList();
+  const cols = pickCols();
+  const step = { left: -1, right: 1, up: -cols, reroll: cols }[act];
+  if (step) {
+    pickSel = Math.max(0, Math.min(list.length - 1, pickSel + step));
+    view.showPick(list, pickSel);
+    return;
+  }
+  if (act !== 'use') return;
+  view.hidePick();
+  view.enqueue(game.pickFromDeck(list.length ? pickSel : null).events);
+  view.refresh();
+  pickDone?.();
 }
 
 // 一人モード（行動値制）で、出せるカードがなく引き直しだけ残ったら、引き直すかを聞く（v0.34）
@@ -327,14 +376,14 @@ function playerAction(pid, act, arg) {
     view.refresh();
     return;
   }
-  if (aim && pid === 'p2') return aimAction(act);
+  if (aim && pid === (aim.pid ?? 'p2')) return aimAction(act);
   // 取り消しだけは、ターン終了を押したあとでも受け付ける
   if (act !== 'undo' && !game.canAct(pid)) return;
   // v0.38: ラティシアのアルカナ（陣を張る）と星霊の加護は、まずマスを選ぶ
-  if (pid === 'p2' && !game.solo) {
-    if (act === 'stock') return startAim('arcana');
-    const card = game.players.p2.hand[cursor.p2];
-    if (act === 'use' && card?.ench) return startAim('bless', cursor.p2, card);
+  if (pid === 'p2' && !game.solo && act === 'stock') return startAim('arcana');
+  if (!game.solo && act === 'use') {
+    const card = game.players[pid].hand[cursor[pid]];
+    if (card?.ench) return startAim('bless', cursor[pid], card, pid);
   }
   if (act === 'left' || act === 'right') {
     moveCursor(pid, act === 'left' ? -1 : 1);
@@ -362,7 +411,8 @@ function playerAction(pid, act, arg) {
       view.denyStock(pid, res.error);
       return;
     }
-    if (crit) {
+    // 臨戦中は弱点を撃ち抜いてもクリティカルにならない（弱点も消えない）
+    if (res.crit) {
       weak.state = 'idle';
       view.weakHit();
     } else if (at) {
@@ -441,6 +491,11 @@ async function enemyPhase() {
   } while (!game.over && game.enemyPending);
   if (game.over) return finish();
   fixCursors();
+  if (game.pendingPick) {
+    await view.idle();
+    await runPick();
+    fixCursors();
+  }
   beginTurn();
   mode = 'player';
   view.setPhase('player');

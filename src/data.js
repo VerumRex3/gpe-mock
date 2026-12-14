@@ -32,6 +32,9 @@ export const RULES = {
     cost: 3, // 1ターン目のコスト（使い残しは持ち越さない）
     costStep: 1, // 毎ターン増える量
     costMax: 6, // コストの上限（0 = 上限なし）
+    // v0.41: キャラごとに上書きする値。ルスカーは資料「ルスカーカード一覧初稿」で装填（再型）1・撃つ1 になり、弾1発に2かかるので多めに持つ
+    // ボット（tools/bot.mjs）で 1ターン目 6・毎ターン+1・最大12 にすると、v0.40 と同じくらいのターン数（7前後）で倒せる
+    byPid: { p1: { cost: 6, costStep: 1, costMax: 12 } },
     handSize: 5, // 二人モードの1人あたりの手札
     soloHandSize: 6, // 一人モードの手札（山札キャラ別なら 3:3）
     // v0.38: 1ターン1回（激昂後2回）だと、陣3つ＋抵抗でほぼ全部受け止められて負け筋が無かった。2回にすると、
@@ -47,9 +50,11 @@ export const RULES = {
     // v0.38: 陣3つ（体力5ずつ）＋抵抗で 30 まで受け止められるので、敵の攻撃はその前後になるよう dmg でカードごとに決め直した
     //       （dmgBonus は 0）。弾丸は陣の特攻・増幅とクリティカルで 1発 5 → 数十まで伸びるので、敵 HP は 500 → 1400
     //       カード HP は、陣が完全に防いだときの1〜2回で壊れる大きさ（+4 → −3）
-    enemyHp: 1400,
+    // v0.41: ルスカーのカード差し替えで、デッキが38枚に薄まり（再型は5枚）、防御・パリィも無くなって長引き、初心者想定が3割台に落ちた
+    //       ルスカーのコストを上げたうえで、敵 HP 1400 → 1000、攻撃 24/16/32 → 22/15/30 にして、上手い98%・初心者81%・7ターン前後
+    enemyHp: 1000,
     dmgBonus: 0, // 敵の攻撃カードのダメージに足す
-    dmg: { claw: 24, tail: 16, bite: 32 }, // ターン制（二人モード）の敵の攻撃カードのダメージ。無ければ ENEMY.cards の dmg
+    dmg: { claw: 22, tail: 15, bite: 30 }, // ターン制（二人モード）の敵の攻撃カードのダメージ。無ければ ENEMY.cards の dmg
     cardHpBonus: -3, // 敵カードの HP に足す
     // v0.38（資料「戦闘システムまとめ」）: 1ターンは 30 秒。0 になると2人ともターン終了になる（敵の行動中・パリィ中は止まる）
     timeLimitMs: 30000,
@@ -66,6 +71,21 @@ export const RULES = {
   // マウスの照準を弱点の hitR（px、1920×1080 換算）以内に合わせてクリックするとクリティカル（消えた直後の graceMs まで有効）
   // cueMs は出る前の予兆（縮む輪）。仕組みは残し、ユーザー指定で 0（予兆なし）
   weak: { perTurn: 4, leadMs: 1500, tailMs: 1500, cueMs: 0, showMs: 300, graceMs: 60, hitR: 75 },
+  // v0.41: 弾丸（再型が弾倉に入って弾丸になる）。dmg = 1発のダメージ、fireCost = 撃つコスト
+  bullet: { dmg: 5, fireCost: 1 },
+  // v0.41: ルスカーの状態の数値（資料「ルスカーカード一覧初稿」。資料にない上限・消え方は Claude の解釈）
+  ruskar: {
+    shiftMax: 2, // 変速の上限（加速する衝動。ユーザー了承の上で 2 から試す）
+    focusMs: 1000, // 集中で弱点が長く見える時間
+    sightDelayMs: 3000, // 視界は良好: 使ってから集中が始まるまで
+    sightMs: 5000, // 視界は良好: 集中が続く時間
+    breachPct: 0.1, // 突破 1 につき、クリティカルした弾の追加攻撃 +10%
+    breakPct: 0.1, // ブレイク 1 につき、敵の防御値の獲得 −10%
+    closeAdd: 2, // 臨戦: 追加攻撃 +2
+    crumbleAdd: 2, // 瓦解 1 につき、敵に防御があるときルスカーの攻撃 +2
+    igniteDmg: 5, // 引火: 弾丸が当たるたびに敵の HP −5
+    extraSlots: 2, // 天賦構築・墓守の枷で手札が一時的に増えてよい枚数
+  },
   // クリティカル: 弾丸の火力が dmgMul 倍、陣のバフの効果が buffMul 倍（+3 → +6、×1.5 → ×2）
   crit: { dmgMul: 2, buffMul: 2 },
   parry: {
@@ -78,6 +98,7 @@ export const RULES = {
 export const TYPE_LABEL = {
   attack: '攻撃', parry: 'パリィ', buff: 'バフ', guard: '防御', focus: '集中',
   bullet: '弾丸', arcana: 'アルカナ', load: '装填', enchant: '加護', mend: '修復',
+  debuff: '妨害', curse: '倦怠',
 };
 
 // 敵カードの種類
@@ -99,24 +120,43 @@ export const ENCHANT = {
 // fx: 発動時効果
 // v0.27〜v0.29 は 0 コスト以外を倍にしていたが、v0.30 で元に戻し、コストの上限・予算の方で調整する
 export const CARDS = {
-  // ---- 1P ルスカー（弱点を見張って撃つ係。カードは単純にしてある）----
-  // 手札の弾丸は 0 コストで弾倉に入る。撃つのが fireCost
-  bullet: { name: '弾丸', owner: 'p1', type: 'bullet', cost: 0, fireCost: 1, free: true, dmg: 5, text: '弾倉に装填\n撃つとき（コスト1）\n敵に5ダメージ\n陣の上を通ると強くなる' },
-  reload: {
-    name: '再型', owner: 'p1', type: 'load', cost: 0, free: true, load: 1,
-    text: '弾丸を1発装填',
-  },
-  guardA: { name: '防御', owner: 'p1', type: 'guard', cost: 1, gain: 5, text: '防御値+5' },
-  rapid: { name: '速射', owner: 'p1', type: 'buff', cost: 1, fx: { rapid: 1 }, text: '次に弾丸を撃つとき\n次弾も続けて撃つ' },
-  focusA: { name: '集中', owner: 'p1', type: 'focus', cost: 0, fx: { selfCost: 2 }, text: '自分のコスト+2' },
-  riposte: {
-    name: '受け流し', owner: 'p1', type: 'parry', cost: 1, block: [0, 4], success: { counter: 8 },
-    text: '防御0〜4\n成功：反撃8ダメージ',
-  },
-  crowClaw: {
-    name: '渡鴉の爪', owner: 'p1', type: 'attack', cost: 2, hits: [8],
-    text: '敵に8ダメージ',
-  },
+  // ---- 1P ルスカー（v0.41: 資料「ルスカーカード一覧初稿」に差し替え。初期は 再型×5・急襲×5・速射×1、ほかは1枚ずつ混ぜる）
+  // act: カード固有の効果（game.js の ruskarAct）/ need: 使える条件 / exhaust: 廃棄（使うとこの戦闘から消える）
+  // 「次に撃つとき」の効果は撃つ予約をした瞬間に乗り、当たったときの効果（引火・瓦解・衝動）は弾が飛んで当たった瞬間に効く
+  // 追加攻撃は弾丸 1 発にくっついて出る別のヒットで、陣の加護とクリティカルの倍率は乗らない
+  // bullet は弾倉の中の弾の見た目と説明（再型が変わったもの・複製）。デッキには入らない
+  bullet: { name: '弾丸', owner: 'p1', type: 'bullet', cost: 0, text: '敵に5ダメージ\n撃つとき（コスト1）\n陣の上を通ると\n強くなる' },
+  reload: { name: '再型', owner: 'p1', type: 'load', cost: 1, text: '弾倉に装填して\n弾丸になる\n弾丸：敵に5\n（撃つとコスト1）' },
+  raid: { name: '急襲', owner: 'p1', type: 'attack', cost: 1, hits: [5], text: '敵に5ダメージ' },
+  rapid: { name: '速射', owner: 'p1', type: 'buff', cost: 1, act: 'rapid', text: '次に撃つとき\n2発分を撃つ\n（クリティカルも\n共有）' },
+  trick: { name: 'トリックリロード', owner: 'p1', type: 'buff', cost: 1, act: 'trick', text: '次に撃つとき\nその弾の複製を\n弾倉の一番上へ\n（複製は撃つと消える）' },
+  marker: { name: 'マーカーショット', owner: 'p1', type: 'buff', cost: 2, act: 'marker', text: '突破+5\n突破：クリティカルの\n弾の追加攻撃\n+10%×突破\n毎ターン1減る' },
+  rough: { name: '粗雑な手つき', owner: 'p1', type: 'attack', cost: 1, need: 'empty', act: 'rough', text: '弾倉が空のとき\n銃を投げつけ\n追加攻撃3×4\nこのターンは\n弾丸を撃てない' },
+  close: { name: '近接体制', owner: 'p1', type: 'buff', cost: 1, act: 'close', text: '臨戦+1\n臨戦：クリティカル\nしない代わりに\n追加攻撃+2\n撃つたびに1減る' },
+  pale: { name: 'ペイルオーバー', owner: 'p1', type: 'buff', cost: 3, act: 'pale', text: '次に撃つとき\n弾倉の全弾を撃つ\n（クリティカル共有）\n追加攻撃も弾の数だけ\n山札に倦怠1枚' },
+  infinite: { name: '無限弾倉', owner: 'p1', type: 'buff', cost: 2, act: 'infinite', text: 'このターン\n撃っても弾倉が\n減らない' },
+  gift: { name: '天賦構築', owner: 'p1', type: 'buff', cost: 1, need: 'partnerHand', act: 'gift', text: 'ラティシアの手札\nからランダムに\n1枚を複製して\n手札へ（廃棄）' },
+  sync: { name: '周波連動', owner: 'p1', type: 'buff', cost: 3, act: 'sync', text: 'このターン\nラティシアが陣を\n張る・直すたび\n次弾の複製を撃つ' },
+  accel: { name: '加速する衝動', owner: 'p1', type: 'buff', cost: 3, act: 'accel', text: 'このターン撃つたび\n変速+1（最大2）\n変速1につき\n複製を1発撃つ\n終了時 山札に倦怠' },
+  hunt: { name: '徹底した狩り', owner: 'p1', type: 'buff', cost: 2, act: 'hunt', text: 'この戦闘中\n弾丸が当たるたび\n追加攻撃3' },
+  breath: { name: '呼吸を留めて', owner: 'p1', type: 'focus', cost: 1, act: 'breath', text: '次に撃つまで\n集中\n集中：弱点が\n1秒長く見える' },
+  flash: { name: '閃光弾', owner: 'p1', type: 'debuff', cost: 0, act: 'flash', text: '敵にブレイク+1\nブレイク：防御の\n獲得−10%×ブレイク\n毎ターン1減る' },
+  junk: { name: '雑多投擲', owner: 'p1', type: 'attack', cost: 1, act: 'junk', text: '敵に追加攻撃2\nライター使用中は\n追加攻撃5と引火+3\n引火：弾が当たると\nHP−5（1減る）' },
+  sight: { name: '視界は良好', owner: 'p1', type: 'focus', cost: 1, act: 'sight', text: '3秒後から\n5秒間 集中\n（弱点が1秒長く\n見える）' },
+  spray: { name: '乱れ打ち', owner: 'p1', type: 'buff', cost: 3, act: 'spray', text: 'このターン\n撃つコストが0' },
+  grave: { name: '墓前の風', owner: 'p1', type: 'buff', cost: 1, act: 'grave', text: '遺志+1\n遺志：状態異常を\n1回打ち消す' },
+  breakout: { name: 'ブレイクアウト', owner: 'p1', type: 'buff', cost: 1, act: 'breakout', text: '瓦解+1\n瓦解：敵に防御が\nある間 攻撃\n+2×瓦解\n毎ターン1減る' },
+  ranjou: { name: '濫状思考', owner: 'p1', type: 'buff', cost: 2, act: 'ranjou', text: '瓦解+3\nこのターン敵の防御を\n0にしたら敵に哨戒+3\n哨戒：敵の次の攻撃\n−1×哨戒' },
+  cutoff: { name: '退路妨害', owner: 'p1', type: 'debuff', cost: 1, act: 'cutoff', text: '次の敵のターン\n敵は攻撃カード\nだけを使う\n（逃走カードは\nまだいない）' },
+  steep: { name: '険路に尽きる', owner: 'p1', type: 'buff', cost: 0, act: 'steep', text: '次の弾が飛ぶとき\nこのターンの\n追加攻撃を全部\nもう一度\n捨て札に倦怠3枚' },
+  weary: { name: '倦怠', owner: 'p1', type: 'curse', cost: 1, exhaust: true, text: '使うと廃棄\n捨て札に行くとき\n1枚増える' },
+  laugh: { name: '愚笑', owner: 'p1', type: 'buff', cost: 0, act: 'laugh', text: '倦怠を全部廃棄\n1枚につき衝動+1\n衝動：次の攻撃\n+1×衝動' },
+  grudge: { name: '私怨、決行', owner: 'p1', type: 'buff', cost: 2, need: 'urge', act: 'grudge', text: '衝動を全部使い\nその数だけ\n撃つコストが0\nこのターン弾に\n追加攻撃7' },
+  notBless: { name: '祝福にあらず', owner: 'p1', type: 'buff', cost: 2, act: 'notBless', text: '遺志を全部使い\n1つにつき\n衝動+5' },
+  memory: { name: 'よみがえる記憶', owner: 'p1', type: 'buff', cost: 2, act: 'memory', text: '狂宴+3（ずっと）\n狂宴：ターン開始時\n衝動+狂宴\n使うと倦怠になる' },
+  comeback: { name: '挽回の一手', owner: 'p1', type: 'buff', cost: 1, act: 'comeback', text: '次に撃つとき\n追加攻撃3×2' },
+  keeper: { name: '墓守の枷', owner: 'p1', type: 'buff', cost: 1, act: 'keeper', text: '次のターン開始時\n山札から1枚\n選んで手札へ' },
+  afterimage: { name: '残像', owner: 'p1', type: 'debuff', cost: 1, exhaust: true, act: 'afterimage', text: '敵にブレイク+1\n哨戒+1\n廃棄' },
 
   // ---- 2P ラティシア（陣の世話係。手札で考えることを多くしてある）----
   // 手札のアルカナは 0 コストで魔法陣に入る。マスを選んで陣を張るのが fireCost
@@ -166,12 +206,17 @@ export const ITEMS = [
   { id: 'charm', name: '守りの護符', fx: { guardAll: 6 }, text: '2人とも防御+6' },
   // costShared: 一人モード（共有のコスト）で足す量。2人分の +4 は強すぎ、+2 では元の強さに届かないので間の +3
   { id: 'crystal', name: '魔力の結晶', fx: { costAll: 2, costShared: 3 }, text: 'コスト+2ずつ（一人は+3）' },
+  // v0.41: 雑多投擲用に仮で足した。使ったターンは「着火中」
+  { id: 'lighter', name: 'ライター', fx: { lighter: true }, text: 'このターン着火中（雑多投擲）' },
 ];
 
-// 弾丸とアルカナは初期デッキに入らない（再型・占星統治で生まれ、使うと捨て札を経てデッキに混ざる）
+// アルカナは初期デッキに入らない（占星統治で生まれ、使うと捨て札を経てデッキに混ざる）
+// v0.41: ルスカーは初期デッキ（再型×5・急襲×5・速射×1）に、残りのカードを1枚ずつ混ぜる（ユーザー指定。倦怠は戦闘中に生まれるので入れない）
 const times = (id, n) => Array(n).fill(id);
+const RUSKAR_EXTRA = ['trick', 'marker', 'rough', 'close', 'pale', 'infinite', 'gift', 'sync', 'accel', 'hunt', 'breath', 'flash', 'junk', 'sight',
+  'spray', 'grave', 'breakout', 'ranjou', 'cutoff', 'steep', 'laugh', 'grudge', 'notBless', 'memory', 'comeback', 'keeper', 'afterimage'];
 export const DECKS = {
-  p1: [...times('reload', 6), ...times('guardA', 5), ...times('rapid', 2), 'focusA', 'riposte', ...times('crowClaw', 2)],
+  p1: [...times('reload', 5), ...times('raid', 5), 'rapid', ...RUSKAR_EXTRA],
   p2: [...times('astro', 5), ...times('guardB', 3), ...times('blessPower', 2), ...times('blessAmp', 2), ...times('blessResist', 2), 'mend', 'focusB', 'aegis', 'resonance', 'echoShield'],
 };
 

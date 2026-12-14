@@ -89,10 +89,11 @@ function itemTiles() {
 await loadFonts();
 const root = document.getElementById('list');
 root.append(
-  section(`1P ${NAME.p1}の初期デッキ（${DECKS.p1.length}枚）`, '', deckTiles('p1')),
+  section(`1P ${NAME.p1}のデッキ（${DECKS.p1.length}枚）`, 'v0.41：資料「ルスカーカード一覧初稿」の初期デッキ（再型×5・急襲×5・速射×1）に、残りのカードを1枚ずつ混ぜている（モックで全部を試すため）。', deckTiles('p1')),
   section(`2P ${NAME.p2}の初期デッキ（${DECKS.p2.length}枚）`, '', deckTiles('p2')),
-  section('戦闘中に生まれるカード', '再型（1発）・占星統治（2つ）で生まれ、使うと捨て札を経てデッキに混ざる。手札に来たら 0 コストで弾倉・魔法陣に戻せる。', [
-    tile(canvasFor(190, 300, 200, (ctx, w, h) => drawCard(ctx, w, h, playerCard('bullet'), cardOpts)), 0, '再型で弾倉に装填'),
+  section('戦闘中に生まれるもの', '弾丸は再型が弾倉に入ったもの（撃つと再型に戻って捨て札へ）。倦怠はペイルオーバー・加速する衝動・険路に尽きる・よみがえる記憶で生まれる。アルカナは占星統治で生まれ、使うと捨て札を経てデッキに混ざる。', [
+    tile(canvasFor(190, 300, 200, (ctx, w, h) => drawCard(ctx, w, h, playerCard('bullet'), cardOpts)), 0, '再型が弾倉に入ると弾丸'),
+    tile(canvasFor(190, 300, 200, (ctx, w, h) => drawCard(ctx, w, h, playerCard('weary'), cardOpts)), 0, '倦怠'),
     tile(canvasFor(190, 300, 200, (ctx, w, h) => drawCard(ctx, w, h, playerCard('arcana'), cardOpts)), 0, '占星統治で魔法陣に補填'),
   ]),
   section('バフアイテム（仮）', '1戦に各1回使える。', itemTiles()),

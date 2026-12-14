@@ -72,6 +72,8 @@ export class Game {
     this.enemy = {
       name: ENEMY.name, hp: enemyHp, maxHp: enemyHp, block: 0,
       strength: 0, frenzy: false,
+      // v0.41: 敵の状態（break = ブレイク、ignite = 引火、watch = 哨戒）と、退路妨害で次のターンは攻撃カードだけ使う
+      st: {}, forceAttack: false,
       cards: ENEMY.lineup.map((id) => makeEnemyCard(id, this.turnBased ? this.turnRule('cardHpBonus') : RULES.av.cardHpBonus)),
     };
     this.avMax = RULES.actionValue;
@@ -81,7 +83,7 @@ export class Game {
     // 一人モード（行動値制）はコストを2人で共有する（v0.31）。players の cost は共有の pool を指す
     this.pool = this.solo && !this.turnBased && RULES.soloCost.shared ? { cost: RULES.soloCost.start } : null;
     this.linkPool();
-    if (this.turnBased) for (const p of Object.values(this.players)) p.cost = this.turnCost(1);
+    if (this.turnBased) for (const pid of PIDS) this.players[pid].cost = this.turnCost(1, pid);
     this.shared = null;
     if (this.split) {
       // 手札の左半分がルスカー、右半分がラティシア。枠はいつもその持ち主の山札から引くので、いつも同数
@@ -96,13 +98,21 @@ export class Game {
     this.jins = Array(RULES.jin.slots).fill(null);
     // v0.39: ルスカーが準備フェーズ中に撃つ予約をした弾 { card, crit, at }。攻撃フェーズ（2人ともターン終了か時間切れ）でまとめて飛ぶ
     this.volley = [];
+    // v0.41: ライターを使ったターンか（雑多投擲が強くなる）／このターンに出た追加攻撃（険路に尽きるでもう一度出す）
+    this.lit = false;
+    this.turnExtras = [];
+    // 墓守の枷: ターン開始時に山札から選ぶ人（'p1'）。選び終わるまで操作できない
+    this.pendingPick = null;
     this.undoStack = [];
   }
 
   makePlayer(pid) {
     const p = {
       id: pid, hp: RULES.playerMaxHp, maxHp: RULES.playerMaxHp, block: 0, cost: RULES.startCost,
-      armed: [], nextBonus: 0, rapid: 0,
+      armed: [], nextBonus: 0,
+      // v0.41（ルスカー）: st = 続く状態（突破・臨戦・集中・遺志・瓦解・衝動・狂宴）、next = 次に撃つときに乗るもの、
+      // turn = このターンだけのもの（無限弾倉・乱れ打ち・加速・変速 など）、freeShots = 撃つコストが0の残り発数、hunt = 徹底した狩りの枚数
+      st: {}, next: {}, turn: {}, freeShots: 0, hunt: 0, keeper: false,
       // p1: 弾倉（末尾が一番上＝次弾） / p2: 魔法陣（先頭から順に使う）。中身は { card }
       stock: [],
     };
@@ -132,19 +142,44 @@ export class Game {
   }
 
   // ターン制のコスト: 1ターン目は RULES.turn.cost、以後毎ターン costStep ずつ増える（costMax が 0 なら上限なし）
-  turnCost(round) {
-    const t = RULES.turn;
+  turnCost(round, pid = 'p2') {
+    const t = { ...RULES.turn, ...(this.solo ? {} : RULES.turn.byPid?.[pid]) };
     const c = t.cost + (round - 1) * t.costStep;
     return t.costMax ? Math.min(t.costMax, c) : c;
   }
 
-  // ターン制のターン開始: 残った手札を捨て、全部の枠を引き直す
+  // ターン制のターン開始: 残った手札を捨て、全部の枠を引き直す（天賦構築・墓守の枷で増えた枠は戻す）
   newHand() {
     for (const hid of this.handIds()) {
       const h = this.holder(hid);
-      for (const c of h.hand) if (c) this.pile(c.owner).discard.push(c);
-      h.hand = h.hand.map((_, i) => this.draw(this.drawPile(hid, i)));
+      for (const c of h.hand) if (c) this.toDiscard(c);
+      h.hand = Array.from({ length: this.handSize }, (_, i) => this.draw(this.drawPile(hid, i)));
     }
+  }
+
+  // 捨て札へ。持ち主の捨て札に行く（天賦構築の複製は holder の捨て札）。倦怠は捨て札に行くたびに1枚増える
+  // played: 使って捨て札へ行くとき。廃棄のカードは使うと消える
+  toDiscard(card, played = false, ev = null) {
+    if (played && card.exhaust) {
+      ev?.push(log(`「${card.name}」を廃棄`));
+      return;
+    }
+    const pile = this.pile(card.holder ?? card.owner);
+    pile.discard.push(card);
+    if (card.id === 'weary') {
+      pile.discard.push(makeCard('weary'));
+      ev?.push(log('倦怠が増えた'));
+    }
+  }
+
+  // 手札に1枚足す（天賦構築・墓守の枷）。空いた枠があればそこへ、なければ RULES.ruskar.extraSlots 枚まで枠を増やす
+  addToHand(hid, card) {
+    const h = this.holder(hid);
+    const i = h.hand.indexOf(null);
+    if (i >= 0) h.hand[i] = card;
+    else if (h.hand.length < this.handSize + RULES.ruskar.extraSlots) h.hand.push(card);
+    else return false;
+    return true;
   }
 
   // 引くたびに山札からランダムに1枚選ぶ（取り消してから引き直しても、同じカードが来るとは限らない）
@@ -169,7 +204,12 @@ export class Game {
   // 弾倉の次弾
   topBullet() { return this.players.p1.stock.at(-1) ?? null; }
   // 弾倉の弾丸を撃つ・魔法陣のアルカナで陣を張るコスト（v0.35 から、手札から弾倉・魔法陣に入れるのは 0 コスト）
-  fireCost(pid) { return CARDS[pid === 'p1' ? 'bullet' : 'arcana'].fireCost; }
+  // v0.41: 弾丸は乱れ打ち（このターン0）・私怨、決行（残り発数だけ0）で0になる
+  fireCost(pid) {
+    if (pid !== 'p1') return CARDS.arcana.fireCost;
+    const p = this.players.p1;
+    return p.turn.spray || p.freeShots > 0 ? 0 : RULES.bullet.fireCost;
+  }
 
   // ---------------- 陣（v0.38）
 
@@ -213,7 +253,7 @@ export class Game {
   // 増幅（×1.5）が効くのは1発につき1回で、一番敵側（右）の生きている増幅つきの陣で掛かる。陣ごとに何度も掛けると、
   // 3ターン目には1発 70 を超えて敵が溶けた（ボットで確認）。特攻（+3）は通った数だけ足される
   shotDamage(card, crit = false) {
-    let v = card.dmg * (crit ? RULES.crit.dmgMul : 1);
+    let v = RULES.bullet.dmg * (crit ? RULES.crit.dmgMul : 1);
     const k = crit ? RULES.crit.buffMul : 1;
     const steps = [];
     const ampSlot = this.jins.findLastIndex((j) => j && j.hp > 0 && j.buffs.some((id) => ENCHANT[id].mul));
@@ -237,8 +277,12 @@ export class Game {
     const p = this.players[pid];
     if (!this.alive(pid)) return 'down';
     if (card.cost > p.cost) return 'cost';
-    if (card.load && p.stock.length >= RULES.stockMax) return 'full';
-    if ((card.type === 'arcana' || card.type === 'bullet') && p.stock.length >= RULES.stockMax) return 'full';
+    // 弾倉・魔法陣に入れるカードは、そのカードの持ち主の弾倉・魔法陣を見る（天賦構築でルスカーがラティシアのカードを使うことがある）
+    const stock = this.players[card.owner].stock;
+    if ((card.type === 'load' || card.type === 'arcana' || card.type === 'bullet') && stock.length >= RULES.stockMax) return 'full';
+    if (card.need === 'empty' && this.players.p1.stock.length) return 'notEmpty';
+    if (card.need === 'urge' && !this.players.p1.st.urge) return 'noUrge';
+    if (card.need === 'partnerHand' && !this.players.p2.hand.some(Boolean)) return 'noCard';
     if (card.ench && !this.jins.some((_, i) => !this.checkBless(i, card.ench))) return this.jins.some(Boolean) ? 'buffFull' : 'noJin';
     if (card.type === 'mend' && !this.jins.some((j) => j && j.hp > 0 && j.hp < j.maxHp)) return 'noMend';
     return null;
@@ -260,9 +304,11 @@ export class Game {
     p.cost -= card.cost;
     // 行動値制と、二人モードのターン制（RULES.turn.refill）は使った枠をすぐ埋める。それ以外のターン制は次のターンまで空のまま
     const refill = !this.turnBased || (!this.solo && RULES.turn.refill);
-    h.hand[slot] = refill ? this.draw(this.drawPile(hid, slot)) : null;
+    // 天賦構築・墓守の枷で増えた枠（handSize より右）は、使ったら枠ごと消す
+    if (slot >= this.handSize) h.hand.splice(slot, 1);
+    else h.hand[slot] = refill ? this.draw(this.drawPile(hid, slot)) : null;
     const ev = [log(`${NAME[pid]}「${card.name}」`)];
-    this.resolveCard(pid, card, ev, target);
+    this.resolveCard(pid, card, ev, target, hid);
     if (!card.free) this.afterAction(pid, ev);
     this.checkOver(ev);
     this.skipIfStuck(ev);
@@ -270,19 +316,28 @@ export class Game {
     return { card, events: ev };
   }
 
-  resolveCard(pid, card, ev, target) {
+  resolveCard(pid, card, ev, target, hid = pid) {
     const p = this.players[pid];
+    // 弾倉・魔法陣はカードの持ち主のもの（天賦構築の複製でも、アルカナはラティシアの魔法陣に入る）
+    const sp = card.owner;
+    const sk = this.players[sp];
     switch (card.type) {
-      // 手札の弾丸・アルカナは 0 コストで弾倉・魔法陣に入る（v0.35〜）
+      // 手札のアルカナは 0 コストで魔法陣に入る（v0.35〜）
       case 'bullet':
       case 'arcana':
-        p.stock.push({ card });
-        ev.push({ type: 'stock', pid, add: 1 }, log(pid === 'p1' ? '弾丸を装填' : 'アルカナを充填'));
+        sk.stock.push({ card });
+        ev.push({ type: 'stock', pid: sp, add: 1 }, log(sp === 'p1' ? '弾丸を装填' : 'アルカナを充填'));
         return;
       case 'load': {
-        const n = Math.min(card.load, RULES.stockMax - p.stock.length);
-        for (let i = 0; i < n; i++) p.stock.push({ card: makeCard(pid === 'p1' ? 'bullet' : 'arcana') });
-        ev.push({ type: 'stock', pid, add: n });
+        // v0.41: 再型はカードそのものが弾倉に入って弾丸になる。撃つと再型に戻って捨て札へ
+        if (sp === 'p1') {
+          sk.stock.push({ card });
+          ev.push({ type: 'stock', pid: sp, add: 1 }, log('再型を装填'));
+          return;
+        }
+        const n = Math.min(card.load, RULES.stockMax - sk.stock.length);
+        for (let i = 0; i < n; i++) sk.stock.push({ card: makeCard('arcana') });
+        ev.push({ type: 'stock', pid: sp, add: n });
         break;
       }
       case 'enchant': {
@@ -309,8 +364,127 @@ export class Game {
       default:
         if (card.hits) this.attack(card.hits, ev);
         this.applyFx(pid, card.fx, ev);
+        if (card.act) this.ruskarAct(card, ev, hid);
     }
-    this.pile(pid).discard.push(card);
+    // よみがえる記憶は、使うと倦怠になって捨て札へ
+    if (card.act === 'memory') this.pile('p1').discard.push(makeCard('weary'));
+    else this.toDiscard(card, true, ev);
+  }
+
+  // ---------------- ルスカーのカード（v0.41、資料「ルスカーカード一覧初稿」）
+
+  ruskarAct(card, ev, hid) {
+    const p1 = this.players.p1;
+    const e = this.enemy;
+    const add = (o, k, n) => { o[k] = (o[k] ?? 0) + n; };
+    const status = (target, text) => ev.push({ type: 'status', target, text });
+    switch (card.act) {
+      case 'rapid': add(p1.next, 'rapid', 1); return status('p1', '速射');
+      case 'trick': p1.next.trick = true; return status('p1', 'トリックリロード');
+      case 'marker': add(p1.st, 'breach', 5); return status('p1', '突破+5');
+      case 'close': add(p1.st, 'close', 1); return status('p1', '臨戦+1');
+      case 'pale':
+        p1.next.pale = true;
+        this.pile('p1').deck.push(makeCard('weary'));
+        ev.push(log('山札に倦怠を1枚'));
+        return status('p1', 'ペイルオーバー');
+      case 'infinite': p1.turn.infinite = true; return status('p1', '無限弾倉');
+      case 'sync': p1.turn.sync = true; return status('p1', '周波連動');
+      case 'accel': p1.turn.accel = true; return status('p1', '加速する衝動');
+      case 'hunt': p1.hunt++; return status('p1', '徹底した狩り');
+      case 'breath': p1.st.focus = 1; return status('p1', '集中');
+      case 'sight':
+        // 何秒後かは画面側（main.js）が数える
+        ev.push({ type: 'sight' });
+        return status('p1', `${RULES.ruskar.sightDelayMs / 1000}秒後に集中`);
+      case 'spray': p1.turn.spray = true; return status('p1', '撃つコスト0');
+      case 'grave': add(p1.st, 'will', 1); return status('p1', '遺志+1');
+      case 'breakout': add(p1.st, 'crumble', 1); return status('p1', '瓦解+1');
+      case 'ranjou': add(p1.st, 'crumble', 3); p1.turn.ranjou = true; return status('p1', '瓦解+3');
+      case 'comeback': p1.next.comeback = true; return status('p1', '挽回の一手');
+      case 'keeper': p1.keeper = true; return status('p1', '墓守の枷');
+      case 'steep': {
+        p1.next.replay = true;
+        for (let i = 0; i < 3; i++) this.pile('p1').discard.push(makeCard('weary'));
+        ev.push(log('捨て札に倦怠を3枚'));
+        return status('p1', '険路に尽きる');
+      }
+      case 'flash': add(e.st, 'break', 1); return status('enemy', 'ブレイク+1');
+      case 'afterimage': add(e.st, 'break', 1); add(e.st, 'watch', 1); return status('enemy', 'ブレイク+1 哨戒+1');
+      case 'cutoff': e.forceAttack = true; return status('enemy', '退路妨害');
+      case 'rough':
+        p1.turn.noFire = true;
+        for (let i = 0; i < 4; i++) this.extraHit(3, ev, { close: p1.st.close > 0 });
+        return status('p1', 'このターン撃てない');
+      case 'junk':
+        if (this.lit) {
+          this.extraHit(5, ev, { close: p1.st.close > 0 });
+          add(e.st, 'ignite', 3);
+          return status('enemy', '引火+3');
+        }
+        return this.extraHit(2, ev, { close: p1.st.close > 0 });
+      case 'laugh': {
+        let n = 0;
+        for (const pile of [this.pile('p1'), this.players.p2]) {
+          for (const key of ['deck', 'discard']) {
+            const before = pile[key].length;
+            pile[key] = pile[key].filter((c) => c.id !== 'weary');
+            n += before - pile[key].length;
+          }
+        }
+        // 手札の倦怠も消して、その枠に引き直す
+        for (const x of this.handIds()) {
+          const h = this.holder(x);
+          h.hand = h.hand.map((c, i) => {
+            if (c?.id !== 'weary') return c;
+            n++;
+            return i < this.handSize ? this.draw(this.drawPile(x, i)) : null;
+          }).filter((c, i) => c || i < this.handSize);
+        }
+        if (n) add(p1.st, 'urge', n);
+        ev.push(log(`倦怠を${n}枚廃棄`));
+        return status('p1', n ? `衝動+${n}` : '倦怠なし');
+      }
+      case 'grudge': {
+        const n = p1.st.urge ?? 0;
+        p1.st.urge = 0;
+        p1.freeShots += n;
+        p1.turn.grudge = true;
+        return status('p1', `${n}発コスト0・追加7`);
+      }
+      case 'notBless': {
+        const n = p1.st.will ?? 0;
+        p1.st.will = 0;
+        if (n) add(p1.st, 'urge', n * 5);
+        return status('p1', n ? `衝動+${n * 5}` : '遺志なし');
+      }
+      case 'memory': add(p1.st, 'feast', 3); return status('p1', '狂宴+3');
+      case 'gift': {
+        const cands = this.players.p2.hand.filter(Boolean);
+        const src = cands[Math.floor(this.rng() * cands.length)];
+        const copy = { ...makeCard(src.id), exhaust: true, holder: 'p1' };
+        if (this.addToHand(hid, copy)) {
+          ev.push(log(`「${src.name}」を複製`), { type: 'handAdd', hid });
+        }
+        return status('p1', `「${src.name}」を複製`);
+      }
+      default:
+    }
+  }
+
+  // 瓦解: 敵が防御値を持っている間、ルスカーの攻撃 +2×瓦解
+  crumbleBonus() {
+    return this.enemy.block > 0 ? (this.players.p1.st.crumble ?? 0) * RULES.ruskar.crumbleAdd : 0;
+  }
+
+  // 追加攻撃。mods.close = 臨戦（+2）、mods.breach = クリティカルした弾の突破（+10%×突破）
+  // record: このターンの追加攻撃として残す（険路に尽きるでもう一度出す）。もう一度出した分は残さない
+  extraHit(base, ev, mods = {}, record = true) {
+    const R = RULES.ruskar;
+    let v = base + (mods.close ? R.closeAdd : 0) + this.crumbleBonus();
+    if (mods.breach) v = Math.floor(v * (1 + R.breachPct * mods.breach));
+    if (record) this.turnExtras.push({ base, mods });
+    this.hitEnemy(v, ev, { extra: true });
   }
 
   // 弾倉・魔法陣を使う。ルスカーは次弾を撃つ予約をし（opt.crit = 弱点を撃ち抜いた、opt.at = 狙った所）、
@@ -323,21 +497,14 @@ export class Game {
     if (!p.stock.length) return { error: pid === 'p1' ? 'noBullet' : 'noArcana' };
     if (p.cost < cost) return { error: 'cost' };
     const ev = [];
+    let crit = false;
     if (pid === 'p1') {
+      if (p.turn.noFire) return { error: 'noFire' };
       // 撃った弾は取り消せない（弱点のタイミングを外したら戻してやり直す、ができてしまうため）。それより前の行動も戻せなくなる
       this.undoStack = [];
       p.cost -= cost;
-      const crit = !!opt.crit;
-      const at = opt.at ?? null;
-      this.volley.push({ card: p.stock.pop().card, crit, at });
-      // 速射: 弾倉に次弾があれば、それも一緒に予約する（クリティカルも一緒に乗る）
-      if (p.rapid) {
-        p.rapid--;
-        ev.push({ type: 'status', target: 'p1' });
-        if (p.stock.length) this.volley.push({ card: p.stock.pop().card, crit, at, rapid: true });
-      }
-      ev.push({ type: 'reserve', crit, n: this.volley.length, list: this.volley.map((v) => v.crit) },
-        log(crit ? 'ルスカー 弱点を撃ち抜いた！（発射待ち）' : 'ルスカー 弾丸を撃った（発射待ち）'));
+      if (!p.turn.spray && p.freeShots > 0) p.freeShots--;
+      crit = this.reserveShots(opt, ev);
     } else {
       const slot = opt.slot ?? this.defaultJinSlot();
       const err = this.checkJin(slot);
@@ -351,24 +518,101 @@ export class Game {
       else this.jins[slot] = { hp: RULES.jin.hp, maxHp: RULES.jin.hp, buffs: [] };
       ev.push({ type: 'stock', pid }, { type: 'jin', slot, kind, snap: this.jinSnap(slot) },
         log({ form: `陣${slot + 1}を張った`, repair: `陣${slot + 1}を直した`, heal: `陣${slot + 1}を全快` }[kind]));
+      // 周波連動: ラティシアが陣を張る・直すたびに、弾倉の次弾の複製を撃つ予約をする（弾倉は減らない）
+      const p1 = this.players.p1;
+      if (p1.turn.sync && p1.stock.length && this.alive('p1')) {
+        this.volley.push(this.shotEntry(p1.stock.at(-1), { ghost: true }));
+        ev.push({ type: 'reserve', crit: false, n: this.volley.length, list: this.volley.map((v) => v.crit) }, log('周波連動！ 次弾の複製を撃つ'));
+      }
     }
     this.afterAction(pid, ev);
     this.checkOver(ev);
     this.skipIfStuck(ev);
     ev.push({ type: 'cost' });
-    return { events: ev };
+    return { events: ev, crit };
   }
 
-  fireBullet(card, ev, crit = false, at = null) {
+  // 予約する1発。ghost は複製（撃つと消える）。mods は飛ぶときに効くもの
+  shotEntry(st, { crit = false, ghost = false, mods = {} } = {}) {
+    return { card: st.card, ghost: ghost || !!st.ghost, crit, ...mods };
+  }
+
+  // ルスカーが1回撃つ（予約）。「次に撃つとき」の効果をここで乗せて消す。戻り値は、この弾がクリティカルになったか
+  // 速射 = 2発、ペイルオーバー = 弾倉の全弾（クリティカルは共有）、無限弾倉 = 弾倉を減らさず複製を撃つ
+  // トリックリロード = 撃った弾の複製を弾倉の一番上へ、変速 = 撃ったあとに +1、その数だけ複製を一緒に撃つ（RULES.ruskar.shiftMax まで）
+  reserveShots(opt, ev) {
+    const p = this.players.p1;
+    const R = RULES.ruskar;
+    const nx = p.next;
+    // 臨戦: クリティカルしない（弱点を撃ち抜いても普通の弾）
+    const close = (p.st.close ?? 0) > 0;
+    const crit = !!opt.crit && !close;
+    const at = opt.at ?? null;
+    // 弾倉から取る数は先に決める（取りながら弾倉の数を見ると、ペイルオーバーで半分しか撃てなかった）
+    const n = Math.min(nx.pale ? p.stock.length : nx.rapid ? 2 : 1, p.stock.length);
+    const taken = [];
+    for (let i = 0; i < n; i++) {
+      if (p.turn.infinite) taken.push({ ...p.stock[p.stock.length - 1 - i], ghost: true });
+      else taken.push(p.stock.pop());
+    }
+    if (p.turn.infinite && taken.length) ev.push(log('無限弾倉：弾倉は減らない'));
+    // 1回撃つごとに乗るもの（挽回の一手・険路に尽きる）は最初の1発に、ペイルオーバーなら全弾に乗せる
+    const perUse = nx.comeback ? [3, 3] : [];
+    const mods = { close, breach: crit ? p.st.breach ?? 0 : 0, at };
+    const entries = taken.map((st, i) => this.shotEntry(st, {
+      crit,
+      mods: { ...mods, extras: i === 0 || nx.pale ? perUse : [], replay: i === 0 && !!nx.replay, rapid: i > 0 && !nx.pale },
+    }));
+    if (nx.trick && taken.length && p.stock.length < RULES.stockMax) {
+      p.stock.push({ card: taken[0].card, ghost: true });
+      ev.push(log('トリックリロード：複製を弾倉へ'), { type: 'stock', pid: 'p1', add: 1 });
+    }
+    // 変速: 撃ったあとに +1。複製は弾倉を減らさず、複製で撃った分では増えない
+    if (p.turn.accel) {
+      const shift = p.turn.shift ?? 0;
+      for (let i = 0; i < shift && taken.length; i++) entries.push(this.shotEntry(taken[0], { crit, ghost: true, mods: { ...mods, extras: [], shift: true } }));
+      p.turn.shift = Math.min(R.shiftMax, shift + 1);
+      if (shift) ev.push(log(`変速：複製を${shift}発`));
+    }
+    this.volley.push(...entries);
+    if (nx.rapid) nx.rapid--;
+    for (const k of ['pale', 'trick', 'comeback', 'replay']) delete nx[k];
+    if (close) p.st.close--;
+    if (p.st.focus) p.st.focus = 0;
+    ev.push({ type: 'status', target: 'p1' }, { type: 'reserve', crit, n: this.volley.length, list: this.volley.map((v) => v.crit) },
+      log(crit ? 'ルスカー 弱点を撃ち抜いた！（発射待ち）' : 'ルスカー 弾丸を撃った（発射待ち）'));
+    return crit;
+  }
+
+  // 予約した1発が飛ぶ。本体（陣の加護・クリティカル・瓦解・衝動・アイテム）→ 引火 → 追加攻撃（徹底した狩り・私怨・挽回）→ 険路に尽きる
+  fireBullet(s, ev) {
     const p1 = this.players.p1;
-    const { dmg, steps } = this.shotDamage(card, crit);
-    ev.push({ type: 'shot', card, crit, steps, at, base: card.dmg * (crit ? RULES.crit.dmgMul : 1) });
-    this.hitEnemy(dmg + p1.nextBonus, ev, { crit });
-    if (p1.nextBonus) {
+    const e = this.enemy;
+    const card = s.card;
+    const { dmg, steps } = this.shotDamage(card, s.crit);
+    ev.push({ type: 'shot', card, crit: s.crit, steps, at: s.at, base: RULES.bullet.dmg * (s.crit ? RULES.crit.dmgMul : 1) });
+    const urge = p1.st.urge ?? 0;
+    this.hitEnemy(dmg + this.crumbleBonus() + urge + p1.nextBonus, ev, { crit: s.crit });
+    if (p1.nextBonus || urge) {
       p1.nextBonus = 0;
+      p1.st.urge = 0;
       ev.push({ type: 'status', target: 'p1' });
     }
-    this.pile('p1').discard.push(card);
+    if ((e.st.ignite ?? 0) > 0 && e.hp > 0) {
+      e.st.ignite--;
+      e.hp = Math.max(0, e.hp - RULES.ruskar.igniteDmg);
+      ev.push({ type: 'damage', target: 'enemy', amount: RULES.ruskar.igniteDmg, blocked: 0, hp: e.hp, block: e.block, dot: true }, { type: 'status', target: 'enemy' }, log('引火！'));
+    }
+    const mods = { close: s.close, breach: s.crit ? s.breach : 0 };
+    const extras = [...Array(p1.hunt).fill(3), ...(p1.turn.grudge ? [7] : []), ...(s.extras ?? [])];
+    for (const b of extras) this.extraHit(b, ev, mods);
+    if (s.replay) {
+      const again = [...this.turnExtras];
+      ev.push(log(`険路に尽きる：追加攻撃を${again.length}回もう一度`));
+      for (const x of again) this.extraHit(x.base, ev, x.mods, false);
+    }
+    // 再型は捨て札へ（撃つと再型に戻る）。複製は消える
+    if (!s.ghost) this.toDiscard(card, false);
   }
 
   // 攻撃フェーズ（v0.39）: 予約した弾を順に撃つ。敵が倒れたら残りは撃たずに捨て札へ
@@ -379,11 +623,11 @@ export class Game {
     ev.push({ type: 'volley', n: shots.length });
     for (const s of shots) {
       if (this.enemy.hp <= 0) {
-        this.pile('p1').discard.push(s.card);
+        if (!s.ghost) this.toDiscard(s.card);
         continue;
       }
       if (s.rapid) ev.push(log('速射！'));
-      this.fireBullet(s.card, ev, s.crit, s.at);
+      this.fireBullet(s, ev);
     }
     // 最後の弾の数字が消えるまで待ってから敵の行動へ（演出用）
     ev.push({ type: 'volleyEnd' });
@@ -394,6 +638,11 @@ export class Game {
   startEnemyTurn(ev) {
     this.fireVolley(ev);
     if (this.over) return;
+    // 加速する衝動: ターン終了後、山札に倦怠を1枚
+    if (this.players.p1.turn.accel) {
+      this.pile('p1').deck.push(makeCard('weary'));
+      ev.push(log('加速する衝動：山札に倦怠を1枚'));
+    }
     this.enemyActsLeft = this.enemy.frenzy ? RULES.turn.frenzyEnemyActs : RULES.turn.enemyActs;
     this.enemyPending = true;
   }
@@ -408,8 +657,8 @@ export class Game {
     const h = this.holder(hid);
     // ターン制は、今手札に残っている枠だけ引き直す（使って空いた枠は埋めない）
     const redraw = h.hand.map((c) => !this.turnBased || !!c);
-    for (const c of h.hand) if (c) this.pile(c.owner).discard.push(c);
-    h.hand = h.hand.map(() => null);
+    for (const c of h.hand) if (c) this.toDiscard(c);
+    h.hand = h.hand.slice(0, this.handSize).map(() => null);
     for (let i = 0; i < h.hand.length; i++) if (redraw[i]) h.hand[i] = this.draw(this.drawPile(hid, i));
     const ev = [log(`${this.solo ? '' : `${NAME[hid]} `}手札を引き直した`)];
     // 引き直しではコストは回復しない（v0.31 までの行動値制は2人とも回復していた）
@@ -425,8 +674,8 @@ export class Game {
   // 敵が次に行動するまでの間、行動の直前の状態を積んでおく。取り消せるのは一番新しい行動だけで、それが自分の行動のとき
   // 一人モードでは操作する人が1人なので、誰の行動でも 'solo' として積む。二人モードのアイテムは 'item' で、どちらも取り消せない
   saveUndo(who) {
-    const { round, avMax, av, enemy, players, shared, items, ended, rerolled, pool, lastActor, jins, volley } = this;
-    this.undoStack.push({ who: this.solo ? 'solo' : who, state: structuredClone({ round, avMax, av, enemy, players, shared, items, ended, rerolled, pool, lastActor, jins, volley }) });
+    const { round, avMax, av, enemy, players, shared, items, ended, rerolled, pool, lastActor, jins, volley, lit, turnExtras } = this;
+    this.undoStack.push({ who: this.solo ? 'solo' : who, state: structuredClone({ round, avMax, av, enemy, players, shared, items, ended, rerolled, pool, lastActor, jins, volley, lit, turnExtras }) });
   }
 
   // ---------------- ターン制
@@ -565,16 +814,19 @@ export class Game {
 
   // ---------------- 効果
 
+  // ルスカーの攻撃カード（急襲）。瓦解は毎ヒット、衝動・アイテムの「次の攻撃」は最初のヒットに乗る
   attack(hits, ev) {
     const p1 = this.players.p1;
-    hits.forEach((base, i) => this.hitEnemy(base + (i === 0 ? p1.nextBonus : 0), ev));
-    if (p1.nextBonus) {
+    const first = p1.nextBonus + (p1.st.urge ?? 0);
+    hits.forEach((base, i) => this.hitEnemy(base + this.crumbleBonus() + (i === 0 ? first : 0), ev));
+    if (first) {
       p1.nextBonus = 0;
+      p1.st.urge = 0;
       ev.push({ type: 'status', target: 'p1' });
     }
   }
 
-  hitEnemy(amount, ev, { dot = false, crit = false } = {}) {
+  hitEnemy(amount, ev, { dot = false, crit = false, extra = false } = {}) {
     const e = this.enemy;
     if (e.hp <= 0) return;
     let dmg = amount;
@@ -582,7 +834,14 @@ export class Game {
     e.block -= blocked;
     dmg -= blocked;
     e.hp = Math.max(0, e.hp - dmg);
-    ev.push({ type: 'damage', target: 'enemy', amount: dmg, blocked, hp: e.hp, block: e.block, dot, crit });
+    ev.push({ type: 'damage', target: 'enemy', amount: dmg, blocked, hp: e.hp, block: e.block, dot: dot || extra, crit });
+    // 濫状思考: このターンに敵の防御値を 0 にしたら、敵に哨戒+3（1ターンに1回）
+    const p1 = this.players.p1;
+    if (blocked && e.block === 0 && p1.turn.ranjou && !p1.turn.ranjouDone) {
+      p1.turn.ranjouDone = true;
+      e.st.watch = (e.st.watch ?? 0) + 3;
+      ev.push({ type: 'status', target: 'enemy', text: '哨戒+3' }, log('防御を崩した！ 敵に哨戒+3'));
+    }
     if (!e.frenzy && e.hp > 0 && e.hp <= e.maxHp * RULES.frenzyRatio) {
       e.frenzy = true;
       if (this.turnBased) {
@@ -604,7 +863,7 @@ export class Game {
     p.hp = Math.max(0, p.hp - dmg);
     ev.push({ type: 'damage', target: pid, amount: dmg, blocked, hp: p.hp, block: p.block });
     if (p.hp === 0) {
-      this.pile(pid).discard.push(...p.armed);
+      for (const c of p.armed) this.toDiscard(c, true);
       p.armed = [];
       p.block = 0;
       ev.push({ type: 'down', pid }, log(`${NAME[pid]} 戦闘不能`));
@@ -613,6 +872,8 @@ export class Game {
 
   gainBlock(target, amount, ev) {
     const o = target === 'enemy' ? this.enemy : this.players[target];
+    // ブレイク: 敵が得る防御値が 1 につき −10%（切り捨て）
+    if (target === 'enemy' && o.st.break) amount = Math.floor(amount * Math.max(0, 1 - RULES.ruskar.breakPct * o.st.break));
     if (amount <= 0 || o.hp <= 0) return;
     o.block += amount;
     ev.push({ type: 'block', target, amount, hp: o.hp, block: o.block });
@@ -638,9 +899,9 @@ export class Game {
       p1.nextBonus += fx.p1Bonus;
       ev.push({ type: 'status', target: 'p1', text: `次の攻撃+${fx.p1Bonus}` });
     }
-    if (fx.rapid) {
-      p1.rapid += fx.rapid;
-      ev.push({ type: 'status', target: 'p1', text: '速射' });
+    if (fx.lighter) {
+      this.lit = true;
+      ev.push({ type: 'status', target: 'p1', text: '着火中' });
     }
     if (fx.selfCost) this.gainCost(pid, fx.selfCost, ev);
     if (fx.healAll) for (const t of this.alivePids()) this.heal(t, fx.healAll, ev);
@@ -659,13 +920,17 @@ export class Game {
   }
 
   pickEnemySlot() {
-    const slots = this.usableEnemySlots();
+    let slots = this.usableEnemySlots();
+    // 退路妨害: このターンは攻撃カードだけ（残っていなければ普通に選ぶ）
+    const atk = slots.filter((i) => this.enemy.cards[i].kind === 'attack');
+    if (this.enemy.forceAttack && atk.length) slots = atk;
     return slots[Math.floor(this.rng() * slots.length)];
   }
 
   enemyDamage(card) {
     const own = (this.turnBased && !this.solo ? RULES.turn.dmg?.[card.id] : null) ?? card.dmg;
-    return Math.max(0, own + this.enemy.strength + (this.turnBased ? this.turnRule('dmgBonus') : RULES.av.dmgBonus));
+    // 哨戒: 次の攻撃が −1×哨戒（攻撃したときに全部消える）
+    return Math.max(0, own + this.enemy.strength + (this.turnBased ? this.turnRule('dmgBonus') : RULES.av.dmgBonus) - (this.enemy.st.watch ?? 0));
   }
 
   armedPids() { return this.alivePids().filter((pid) => this.players[pid].armed.length); }
@@ -700,7 +965,7 @@ export class Game {
     }
     for (const pid of pids) {
       const p = this.players[pid];
-      this.pile(pid).discard.push(...p.armed);
+      for (const c of p.armed) this.toDiscard(c, true);
       p.armed = [];
     }
     this.checkOver(ev);
@@ -740,6 +1005,10 @@ export class Game {
     const ev = [];
     if (card.dmg != null) {
       const dmg = this.enemyDamage(card);
+      if (e.st.watch) {
+        e.st.watch = 0;
+        ev.push({ type: 'status', target: 'enemy' });
+      }
       const { rest, absorbed } = this.jinGuard(dmg, ev);
       if (absorbed && rest === 0) {
         // 陣だけで完全に防いだら、敵が使ったカードに、陣が受け止めた分のダメージ
@@ -780,12 +1049,13 @@ export class Game {
     if (this.turnBased) {
       this.enemyActsLeft--;
       if (this.enemyActsLeft > 0) return ev;
-      const cost = this.turnCost(this.round + 1);
-      for (const pid of this.alivePids()) this.players[pid].cost = cost;
+      const costs = {};
+      for (const pid of this.alivePids()) this.players[pid].cost = costs[pid] = this.turnCost(this.round + 1, pid);
       this.ended = { p1: false, p2: false };
       this.rerolled = { p1: false, p2: false };
       this.newHand();
-      ev.push({ type: 'newTurn', cost });
+      this.newTurnEffects(ev);
+      ev.push({ type: 'newTurn', cost: Math.max(...Object.values(costs), 0), costs });
     } else {
       for (const pid of this.alivePids()) this.gainCost(pid, RULES.costGain.enemy, ev);
       this.rerolled = { p1: false, p2: false };
@@ -798,6 +1068,50 @@ export class Game {
     ev.push({ type: 'av', av: this.av }, { type: 'cost' }, { type: 'status', target: 'p1' }, { type: 'status', target: 'p2' });
     this.skipIfStuck(ev);
     return ev;
+  }
+
+  // ターン開始時（v0.41）: 1ターンで1減る状態（突破・瓦解・ブレイク）、このターンだけのものを戻す、狂宴で衝動、墓守の枷
+  newTurnEffects(ev) {
+    const p1 = this.players.p1;
+    const e = this.enemy;
+    for (const [o, k] of [[p1.st, 'breach'], [p1.st, 'crumble'], [e.st, 'break']]) if (o[k] > 0) o[k]--;
+    p1.turn = {};
+    this.lit = false;
+    this.turnExtras = [];
+    e.forceAttack = false;
+    if (p1.st.feast && this.alive('p1')) {
+      p1.st.urge = (p1.st.urge ?? 0) + p1.st.feast;
+      ev.push({ type: 'status', target: 'p1', text: `狂宴 衝動+${p1.st.feast}` });
+    }
+    if (p1.keeper) {
+      p1.keeper = false;
+      if (this.alive('p1')) this.pendingPick = 'p1';
+    }
+    ev.push({ type: 'status', target: 'p1' }, { type: 'status', target: 'enemy' });
+  }
+
+  // 墓守の枷: 選べる山札（空なら捨て札を混ぜて山札にする）
+  pickList() {
+    const pile = this.pile('p1');
+    if (!pile.deck.length) {
+      pile.deck = pile.discard;
+      pile.discard = [];
+    }
+    return pile.deck;
+  }
+
+  // 山札の i 番目を手札に加える。i が null なら選ばずに閉じる
+  pickFromDeck(i) {
+    const deck = this.pickList();
+    this.pendingPick = null;
+    const ev = [];
+    const card = i == null ? null : deck[i];
+    if (card && this.addToHand('p1', card)) {
+      deck.splice(i, 1);
+      ev.push(log(`墓守の枷：「${card.name}」を手札へ`), { type: 'handAdd', hid: 'p1' });
+    }
+    ev.push({ type: 'cost' });
+    return { events: ev };
   }
 
   checkOver(ev) {
