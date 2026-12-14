@@ -65,6 +65,21 @@ if (params.has('solo') && !params.has('debug')) {
   location.replace(`${root}v0.34/${location.search}`);
 }
 let playMode = params.has('solo') ? 'solo' : 'duo';
+// v0.44: 時間回復と即時射撃の数字を URL で試せる。例 ?p1max=4&p1ms=3000&p2max=5&p2ms=6000&refund=1&focusms=2000&plain=0.5
+// ?atb=0 でターンごとのコスト（v0.43 まで）、?instant=0 で発射待ち → 攻撃フェーズ（v0.39〜v0.43）に戻る
+{
+  const num = (k) => (params.has(k) && Number.isFinite(Number(params.get(k))) ? Number(params.get(k)) : null);
+  const set = (obj, key, k) => { const v = num(k); if (v != null) obj[key] = v; };
+  set(RULES.atb.p1, 'max', 'p1max');
+  set(RULES.atb.p1, 'ms', 'p1ms');
+  set(RULES.atb.p2, 'max', 'p2max');
+  set(RULES.atb.p2, 'ms', 'p2ms');
+  set(RULES.atb, 'weakRefund', 'refund');
+  set(RULES.atb, 'focusMs', 'focusms');
+  set(RULES.bullet, 'plainMul', 'plain');
+  if (params.get('atb') === '0') RULES.atb.on = false;
+  if (params.get('instant') === '0') RULES.instantFire = false;
+}
 // 一人モードの山札の分け方。?deck=mixed / ?deck=split で指定でき、タイトルでも W / S で切り替えられる
 let soloDeck = ['mixed', 'split'].includes(params.get('deck')) ? params.get('deck') : RULES.soloDeck;
 // 一人モードの進行は行動値制（v0.27 で確定）。比較用に ?progress=turn を付けるとターン制で動く
@@ -152,6 +167,9 @@ view.onFrame = (dt) => {
   if (on) {
     clock.left -= dt;
     tickWeak(dt, RULES.turn.timeLimitMs - clock.left);
+    // v0.44: コストは時間で回復する（集中中のルスカーは速い）
+    if (game.tickCost(dt, focused(RULES.turn.timeLimitMs - clock.left))) view.costTicked();
+    view.drawRegen();
   } else if (mode !== 'player') {
     view.setWeak('idle', 0, weak.pos);
   }

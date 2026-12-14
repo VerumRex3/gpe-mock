@@ -120,15 +120,19 @@ function helpRows() {
   return [
     ['目的', '灯火の翼竜の HP を0にするか、上に並ぶ敵の攻撃カード（赤）をすべて破壊すれば勝ち。2人とも倒れたら負け。'],
     ['役割', 'ルスカー（1P）はマウスで敵の弱点を狙って弾丸を撃つ係。ラティシア（2P）はキーボードで、敵と味方の間のマスに「陣」を張り、加護を付けて世話をする係。'],
-    ['ターン', `準備フェーズ（${t.timeLimitMs / 1000}秒）→ 攻撃フェーズ → 敵の行動。準備フェーズでは2人とも好きな順に、好きなだけカードを使える。2人とも「ターン終了」（1P ${KEYS.p1.end}、2P ${KEYS.p2.end}）を押すか時間が切れると攻撃フェーズになり、撃った弾がまとめて飛ぶ。そのあと敵が${t.enemyActs}回行動して（激昂後は${t.frenzyEnemyActs}回）次のターンになる。`],
-    ['手札・コスト', `ターン開始時に手札を捨てて1人${t.handSize}枚引く。カードを使うと空いた枠にすぐ1枚引く。引き直しは1ターンに1回。コストはターン開始時に戻る。ラティシアは1ターン目 ${t.cost}、以後毎ターン +${t.costStep}（最大 ${t.costMax}）。ルスカーは ${t.byPid.p1.cost}、+${t.byPid.p1.costStep}（最大 ${t.byPid.p1.costMax}）。`],
+    RULES.instantFire
+      ? ['ターン', `味方の番（${t.timeLimitMs / 1000}秒）→ 敵の行動。味方の番では2人とも好きな順にカードを使える。撃った弾はその場で飛ぶ。2人とも「ターン終了」（1P ${KEYS.p1.end}、2P ${KEYS.p2.end}）を押すか時間が切れると、敵が${t.enemyActs}回行動して（激昂後は${t.frenzyEnemyActs}回）次のターンになる。`]
+      : ['ターン', `準備フェーズ（${t.timeLimitMs / 1000}秒）→ 攻撃フェーズ → 敵の行動。準備フェーズでは2人とも好きな順に、好きなだけカードを使える。2人とも「ターン終了」（1P ${KEYS.p1.end}、2P ${KEYS.p2.end}）を押すか時間が切れると攻撃フェーズになり、撃った弾がまとめて飛ぶ。そのあと敵が${t.enemyActs}回行動して（激昂後は${t.frenzyEnemyActs}回）次のターンになる。`],
+    RULES.atb.on
+      ? ['手札・コスト', `ターン開始時に手札を捨てて1人${t.handSize}枚引く。カードを使うと空いた枠にすぐ1枚引く。引き直しは1ターンに1回。コストは時間で回復する（コスト表示の金色の輪が一周すると +1）。ターン開始時は満タン。ルスカーは最大 ${RULES.atb.p1.max}・${RULES.atb.p1.ms / 1000}秒で1（集中中は${RULES.atb.focusMs / 1000}秒）、弱点を撃ち抜くと +${RULES.atb.weakRefund}。ラティシアは最大 ${RULES.atb.p2.max}・${RULES.atb.p2.ms / 1000}秒で1。満タンの間は溜まらない。`]
+      : ['手札・コスト', `ターン開始時に手札を捨てて1人${t.handSize}枚引く。カードを使うと空いた枠にすぐ1枚引く。引き直しは1ターンに1回。コストはターン開始時に戻る。ラティシアは1ターン目 ${t.cost}、以後毎ターン +${t.costStep}（最大 ${t.costMax}）。ルスカーは ${t.byPid.p1.cost}、+${t.byPid.p1.costStep}（最大 ${t.byPid.p1.costMax}）。`],
     ['陣（ラティシア）', `占星統治で魔法陣にアルカナを2つ補填（最大${RULES.stockMax}）。${k2.stock} を押してマスを選ぶ（${k2.move} で選び、${k2.use} で決定、${k2.undo} でやめる）と、アルカナ1つ・コスト${CARDS.arcana.fireCost}でそのマスに陣を張る。陣の体力は${j.hp}。壊れた陣に使うと直り、減った陣に使うと全快する。`],
     ['陣の守り', '敵の攻撃は、敵に近い陣（右）から順に受け止め、余りが次の陣、最後にキャラへ届く。陣だけで完全に防ぐと、敵が使ったカードに、受け止めた分のダメージが入る。カードの HP が0になると破壊され、次から使われない。'],
     ['星霊の加護', `加護のカードを使ってマスを選ぶと、その陣に付く（1つの陣に${j.maxBuffs}つまで）。特攻＝上を通る弾丸の火力+3（重ねられる）、増幅＝火力×1.5、抵抗＝届いた敵の攻撃を半減。増幅と抵抗は1つの陣に1つまでで、1発・1回の攻撃につき1回だけ効く（増幅は一番敵側の陣、抵抗は最初に届いた陣）。陣が壊れると加護は効かなくなり、直すとまた効く。`],
-    ['弾丸（ルスカー）', `再型（コスト1）を使うと、カードが弾倉に入って弾丸になる（最大${RULES.stockMax}発、最後に入れた弾から撃つ）。マウスで照準を動かし、クリックで撃つ（コスト${RULES.bullet.fireCost}）。撃った弾は「発射待ち」になり、攻撃フェーズで撃った順に飛んで、再型に戻って捨て札へ行く。弾丸は陣の上を左から順に通り、そのときの陣の加護を拾って強くなる（5 → +3 → +3 → ×1.5 ＝ 16）。撃った弾は取り消せない。`],
-    ['ルスカーのカード', '「次に撃つとき」のカードは、撃つ予約をした瞬間に乗る。追加攻撃は弾丸1発にくっついて出る別のヒットで、陣の加護とクリティカルの倍率は乗らない。状態は頭上の札に出る。倦怠は捨て札に行くたびに1枚増える（使うと廃棄できる）。墓守の枷は次のターンの最初に山札から1枚選ぶ（A / D・W / S で選んで SPACE）。'],
-    ['弱点', `準備フェーズの${t.timeLimitMs / 1000}秒のうちに${w.perTurn}回、敵のどこかに弱点が${w.showMs / 1000}秒だけ光る（いつ出るかは毎ターン変わる）。光っている間に照準を弱点に合わせてクリックするとクリティカルで、弾丸の火力が${RULES.crit.dmgMul}倍、陣の加護の効果も${RULES.crit.buffMul}倍（+3 → +6、×1.5 → ×2）。1回の弱点でクリティカルになるのは1発（速射の次弾は一緒に乗る）。`],
-    ['取り消し', `1P は ${KEYS.p1.undo}、2P は ${KEYS.p2.undo}。敵が行動するまで、自分の直前の行動を取り消せる（相方がそのあとに行動していたら不可）。時間は戻らない。`],
+    ['弾丸（ルスカー）', `再型（コスト1）を使うと、カードが弾倉に入って弾丸になる（最大${RULES.stockMax}発、最後に入れた弾から撃つ）。マウスで照準を動かし、クリックで撃つ（コスト${RULES.bullet.fireCost}）。${RULES.instantFire ? '撃った弾はその場で飛んで' : '撃った弾は「発射待ち」になり、攻撃フェーズで撃った順に飛んで'}、再型に戻って捨て札へ行く。弾丸は陣の上を左から順に通り、そのときの陣の加護を拾って強くなる（5 → +3 → +3 → ×1.5 ＝ 16）。撃った弾は取り消せない。`],
+    ['ルスカーのカード', '「次に撃つとき」のカードは、撃った瞬間に乗る。追加攻撃は弾丸1発にくっついて出る別のヒットで、陣の加護とクリティカルの倍率は乗らない。状態は頭上の札に出る。倦怠は捨て札に行くたびに1枚増える（使うと廃棄できる）。墓守の枷は次のターンの最初に山札から1枚選ぶ（A / D・W / S で選んで SPACE）。'],
+    ['弱点', `${RULES.instantFire ? '味方の番' : '準備フェーズ'}の${t.timeLimitMs / 1000}秒のうちに${w.perTurn}回、敵のどこかに弱点が${w.showMs / 1000}秒だけ光る（いつ出るかは毎ターン変わる）。光っている間に照準を弱点に合わせてクリックするとクリティカルで、弾丸の火力が${RULES.crit.dmgMul}倍、陣の加護の効果も${RULES.crit.buffMul}倍（+3 → +6、×1.5 → ×2）。1回の弱点でクリティカルになるのは1発（速射の次弾は一緒に乗る）。`],
+    ...(RULES.atb.on && !RULES.atb.undo ? [] : [['取り消し', `1P は ${KEYS.p1.undo}、2P は ${KEYS.p2.undo}。敵が行動するまで、自分の直前の行動を取り消せる（相方がそのあとに行動していたら不可）。時間は戻らない。`]]),
     ['パリィ', 'パリィカードを使うと「構え」になり、次の敵の攻撃カードでバーが出る。中央で止めるほど防御値が大きく、ピンクの範囲なら成功効果も発動。防御値は、陣を抜けてきたダメージを HP より先に受ける。'],
     ['アイテム（仮）', `${ITEM_KEYS.join('／')} キーで使う。各1戦に1回。闘志の香＝ルスカーの次の攻撃+6、守りの護符＝2人とも防御+6、魔力の結晶＝2人ともコスト+${ITEMS[2].fx.costAll}、ライター＝このターン着火中（雑多投擲が強くなる）。`],
     ['敵', `HP が半分を切ると激昂し、1ターンに${t.frenzyEnemyActs}回行動する。掛け合い（台詞は仮）はターンの最初の行動のときだけ。`],
@@ -1420,7 +1424,7 @@ function drawHint(ctx, w, h, hid) {
   const name = solo ? '一人モード' : `${LABEL[hid]} ${NAME[hid]}`;
   const keys = solo
     ? `${k.move} 選択　${k.use} 使う　${SOLO_KEYS.p1.stock} 撃つ　${SOLO_KEYS.p2.stock} アルカナ　${TURN ? `${k.end} ターン終了　` : ''}${k.reroll} 引き直し　${k.undo} 取り消し　${ITEM_KEYS[0]}〜${ITEM_KEYS.at(-1)} アイテム`
-    : `${k.move} 選択　${k.use} 使う　${TURN ? `${k.end} ターン終了　` : `${k.reroll} 引き直し　`}${k.undo} 取り消し`;
+    : `${k.move} 選択　${k.use} 使う　${TURN ? `${k.end} ターン終了　` : `${k.reroll} 引き直し　`}${TURN && RULES.atb.on && !RULES.atb.undo ? '' : `${k.undo} 取り消し`}`;
   ctx.font = font(15, 500);
   const kw = ctx.measureText(keys).width;
   ctx.font = font(17);
@@ -1516,7 +1520,7 @@ function costText(a) {
 }
 
 // コスト: 白い丸に赤で「今／上限」。外側の輪と名札がキャラの色。上限を超えているとき（集中など）も、そのまま出す
-function drawCostBox(ctx, w, h, pid, cost, max, down, shared = false) {
+function drawCostBox(ctx, w, h, pid, cost, max, down, shared = false, regen = null) {
   const cx = w / 2;
   const cy = 50;
   ctx.save();
@@ -1543,6 +1547,14 @@ function drawCostBox(ctx, w, h, pid, cost, max, down, shared = false) {
   ctx.lineWidth = 5;
   ctx.strokeStyle = '#e02a24';
   ctx.stroke();
+  // v0.44: 時間で回復するときは、次の 1 回復までの進みを外側の輪に金色で出す
+  if (regen != null && regen > 0) {
+    ctx.beginPath();
+    ctx.arc(cx, cy, 43, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * regen);
+    ctx.lineWidth = 6;
+    ctx.strokeStyle = '#ffd24a';
+    ctx.stroke();
+  }
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.font = font(11);
@@ -2221,7 +2233,7 @@ function drawTitle(ctx, w, h, ready) {
   ctx.fillText('BATTLE MOCK', w / 2, 330);
   ctx.font = font(30, 500);
   ctx.fillStyle = '#b9d3d8';
-  ctx.fillText('二人モード（1ターン30秒・1P はマウス）　戦闘モック v0.43', w / 2, 398);
+  ctx.fillText('二人モード（1ターン30秒・1P はマウス）　戦闘モック v0.44', w / 2, 398);
   ctx.font = font(22, 500);
   ctx.fillStyle = '#93abb1';
   // v0.35（2026-11-06 会議）: マルチを優先し、一人モードの更新は v0.34 で止める
@@ -2442,6 +2454,7 @@ export class View {
     this.queue = [];
     this.processing = false;
     this.idleWaiters = [];
+    this.regenDrawn = { p1: 0, p2: 0 };
     this.time = 0;
     this.game = null;
     this.cursor = { p1: 0, p2: 0 };
@@ -3237,7 +3250,29 @@ export class View {
     const shared = !!this.game.pool;
     if (shared && pid === 'p2') return;
     const down = shared ? !this.game.alivePids().length : p.hp <= 0;
-    this.costBoxes[pid].draw((ctx, w, h) => drawCostBox(ctx, w, h, pid, p.cost, this.costMax(pid), down, shared));
+    this.drawCost(pid, down, shared);
+  }
+
+  drawCost(pid, down, shared = false) {
+    const p = this.game.players[pid];
+    const regen = this.game.atb ? this.game.regenFrac(pid) : null;
+    this.regenDrawn[pid] = regen ?? 0;
+    this.costBoxes[pid].draw((ctx, w, h) => drawCostBox(ctx, w, h, pid, p.cost, this.costMax(pid), down, shared, regen));
+  }
+
+  // v0.44: 時間でコストが 1 回復した（手札の使える・使えないも変わる）
+  costTicked() {
+    for (const pid of PIDS) this.drawPanel(pid);
+    this.refreshHands();
+  }
+
+  // v0.44: 回復の輪を進める（少し動いたときだけ描き直す）
+  drawRegen() {
+    if (!this.game?.atb) return;
+    for (const pid of PIDS) {
+      const f = this.game.regenFrac(pid);
+      if (Math.abs(f - (this.regenDrawn[pid] ?? 0)) >= 0.02 || (f === 0 && this.regenDrawn[pid])) this.drawCost(pid, this.game.players[pid].hp <= 0);
+    }
   }
 
   // コストの上限: 行動値制は RULES.costMax、ターン制はこのターンの予算

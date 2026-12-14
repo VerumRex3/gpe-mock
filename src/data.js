@@ -72,7 +72,15 @@ export const RULES = {
   // cueMs は出る前の予兆（縮む輪）。仕組みは残し、ユーザー指定で 0（予兆なし）
   weak: { perTurn: 4, leadMs: 1500, tailMs: 1500, cueMs: 0, showMs: 300, graceMs: 60, hitR: 75 },
   // v0.41: 弾丸（再型が弾倉に入って弾丸になる）。dmg = 1発のダメージ、fireCost = 撃つコスト
-  bullet: { dmg: 5, fireCost: 1 },
+  // v0.44: plainMul = 弱点以外（クリティカルでない弾）の本体ダメージの倍率（「弱点以外の通りを悪くする」用。1 = 今のまま）
+  bullet: { dmg: 5, fireCost: 1, plainMul: 1 },
+  // v0.44: 二人モードは撃った瞬間に弾が飛ぶ（false で v0.39〜v0.43 の「発射待ち → 攻撃フェーズ」に戻る）
+  instantFire: true,
+  // v0.44: 二人モードのコストは時間で回復する（ATB 風）。ターン開始時は満タン、ms ごとに 1 回復し、max を超えない
+  // ラティシアはカードのコストが高めなので上限を上げる。weakRefund = 弱点を撃ち抜くとルスカーのコストが戻る量
+  // focusMs = 集中中のルスカーの回復間隔。undo = 二人モードの取り消し（v0.44 で外した）
+  // on: false で v0.43 までのターンごとのコスト（turn.cost / costStep / byPid）に戻る
+  atb: { on: true, p1: { max: 4, ms: 3000 }, p2: { max: 5, ms: 6000 }, weakRefund: 1, focusMs: 2000, undo: false },
   // v0.41: ルスカーの状態の数値（資料「ルスカーカード一覧初稿」。資料にない上限・消え方は Claude の解釈）
   ruskar: {
     shiftMax: 2, // 変速の上限（加速する衝動。ユーザー了承の上で 2 から試す）

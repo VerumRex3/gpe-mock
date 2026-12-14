@@ -57,6 +57,9 @@ export class Game {
     this.solo = mode === 'solo';
     this.split = this.solo && soloDeck === 'split';
     this.turnBased = (this.solo ? soloProgress : RULES.duoProgress) === 'turn';
+    // v0.44: 二人モードのターン制は、コストが時間で回復し（atb）、撃った弾はその場で飛ぶ（instant）
+    this.atb = this.turnBased && !this.solo && !!RULES.atb?.on;
+    this.instant = this.turnBased && !this.solo && !!RULES.instantFire;
     // 1つの山札から引く手札の枚数。二人モードは1人あたり、一人モード・キャラ別は1キャラあたり（手札全体はその2倍）
     const t = RULES.turn;
     if (!this.solo) this.handSize = this.turnBased ? t.handSize : RULES.handSize;
@@ -113,6 +116,8 @@ export class Game {
       // v0.41（ルスカー）: st = 続く状態（突破・臨戦・集中・遺志・瓦解・衝動・狂宴）、next = 次に撃つときに乗るもの、
       // turn = このターンだけのもの（無限弾倉・乱れ打ち・加速・変速 など）、freeShots = 撃つコストが0の残り発数、hunt = 徹底した狩りの枚数
       st: {}, next: {}, turn: {}, freeShots: 0, hunt: 0, keeper: false,
+      // v0.44: 時間でのコスト回復の進み（1 で コスト+1）
+      regen: 0,
       // p1: 弾倉（末尾が一番上＝次弾） / p2: 魔法陣（先頭から順に使う）。中身は { card }
       stock: [],
     };
@@ -143,6 +148,8 @@ export class Game {
 
   // ターン制のコスト: 1ターン目は RULES.turn.cost、以後毎ターン costStep ずつ増える（costMax が 0 なら上限なし）
   turnCost(round, pid = 'p2') {
+    // v0.44: 時間で回復するときは、ターン開始時に満タン
+    if (this.atb) return RULES.atb[pid].max;
     const t = { ...RULES.turn, ...(this.solo ? {} : RULES.turn.byPid?.[pid]) };
     const c = t.cost + (round - 1) * t.costStep;
     return t.costMax ? Math.min(t.costMax, c) : c;
@@ -509,6 +516,8 @@ export class Game {
       p.cost -= cost;
       if (!p.turn.spray && p.freeShots > 0) p.freeShots--;
       crit = this.reserveShots(opt, ev);
+      // v0.44: 弱点を撃ち抜くとコストが戻る（時間で回復するとき）
+      if (crit && this.atb && RULES.atb.weakRefund) this.gainCost('p1', RULES.atb.weakRefund, ev);
     } else {
       const slot = opt.slot ?? this.defaultJinSlot();
       const err = this.checkJin(slot);
@@ -525,8 +534,14 @@ export class Game {
       // 周波連動: ラティシアが陣を張る・直すたびに、弾倉の次弾の複製を撃つ予約をする（弾倉は減らない）
       const p1 = this.players.p1;
       if (p1.turn.sync && p1.stock.length && this.alive('p1')) {
-        this.volley.push(this.shotEntry(p1.stock.at(-1), { ghost: true }));
-        ev.push({ type: 'reserve', crit: false, n: this.volley.length, list: this.volley.map((v) => v.crit) }, log('周波連動！ 次弾の複製を撃つ'));
+        const ghost = this.shotEntry(p1.stock.at(-1), { ghost: true });
+        if (this.instant) {
+          ev.push(log('周波連動！ 次弾の複製を撃つ'));
+          this.fireNow([ghost], ev);
+        } else {
+          this.volley.push(ghost);
+          ev.push({ type: 'reserve', crit: false, n: this.volley.length, list: this.volley.map((v) => v.crit) }, log('周波連動！ 次弾の複製を撃つ'));
+        }
       }
     }
     this.afterAction(pid, ev);
@@ -578,14 +593,32 @@ export class Game {
       p.turn.shift = Math.min(R.shiftMax, shift + 1);
       if (shift) ev.push(log(`変速：複製を${shift}発`));
     }
-    this.volley.push(...entries);
+    if (!this.instant) this.volley.push(...entries);
     if (nx.rapid) nx.rapid--;
     for (const k of ['pale', 'trick', 'comeback', 'replay']) delete nx[k];
     if (close) p.st.close--;
     if (p.st.focus) p.st.focus = 0;
+    if (this.instant) {
+      // v0.44: 撃った瞬間に飛ぶ。陣の加護はこの時点の陣から受ける
+      ev.push({ type: 'status', target: 'p1' }, log(crit ? 'ルスカー 弱点を撃ち抜いた！' : 'ルスカー 弾丸を撃った'));
+      this.fireNow(entries, ev);
+      return crit;
+    }
     ev.push({ type: 'status', target: 'p1' }, { type: 'reserve', crit, n: this.volley.length, list: this.volley.map((v) => v.crit) },
       log(crit ? 'ルスカー 弱点を撃ち抜いた！（発射待ち）' : 'ルスカー 弾丸を撃った（発射待ち）'));
     return crit;
+  }
+
+  // v0.44: 撃った弾をその場で飛ばす。敵が倒れたら残りは撃たずに捨て札へ
+  fireNow(shots, ev) {
+    for (const s of shots) {
+      if (this.enemy.hp <= 0) {
+        if (!s.ghost) this.toDiscard(s.card);
+        continue;
+      }
+      if (s.rapid) ev.push(log('速射！'));
+      this.fireBullet(s, ev);
+    }
   }
 
   // 予約した1発が飛ぶ。本体（陣の加護・クリティカル・瓦解・衝動・アイテム）→ 引火 → 追加攻撃（徹底した狩り・私怨・挽回）→ 険路に尽きる
@@ -593,7 +626,10 @@ export class Game {
     const p1 = this.players.p1;
     const e = this.enemy;
     const card = s.card;
-    const { dmg, steps } = this.shotDamage(card, s.crit);
+    const { dmg: body, steps } = this.shotDamage(card, s.crit);
+    // v0.44: 弱点以外の弾は本体のダメージに plainMul を掛ける（1 なら今のまま）
+    const plainMul = s.crit ? 1 : RULES.bullet.plainMul ?? 1;
+    const dmg = plainMul === 1 ? body : Math.round(body * plainMul);
     ev.push({ type: 'shot', card, crit: s.crit, steps, at: s.at, base: RULES.bullet.dmg * (s.crit ? RULES.crit.dmgMul : 1) });
     const urge = p1.st.urge ?? 0;
     this.hitEnemy(dmg + this.crumbleBonus() + urge + p1.nextBonus, ev, { crit: s.crit });
@@ -678,6 +714,8 @@ export class Game {
   // 敵が次に行動するまでの間、行動の直前の状態を積んでおく。取り消せるのは一番新しい行動だけで、それが自分の行動のとき
   // 一人モードでは操作する人が1人なので、誰の行動でも 'solo' として積む。二人モードのアイテムは 'item' で、どちらも取り消せない
   saveUndo(who) {
+    // v0.44: 二人モードで時間回復のときは取り消しなし（RULES.atb.undo）
+    if (this.atb && !RULES.atb.undo) return;
     const { round, avMax, av, enemy, players, shared, items, ended, rerolled, pool, lastActor, jins, volley, lit, turnExtras } = this;
     this.undoStack.push({ who: this.solo ? 'solo' : who, state: structuredClone({ round, avMax, av, enemy, players, shared, items, ended, rerolled, pool, lastActor, jins, volley, lit, turnExtras }) });
   }
@@ -712,11 +750,13 @@ export class Game {
   }
 
   canUndo(who) {
+    if (this.atb && !RULES.atb.undo) return false;
     return this.canRewind(who) && this.undoStack.at(-1)?.who === who;
   }
 
   undo(who) {
     if (!this.canRewind(who)) return null;
+    if (this.atb && !RULES.atb.undo) return { error: 'noUndo' };
     if (!this.undoStack.length) return { error: 'noUndo' };
     if (this.undoStack.at(-1).who !== who) return { error: 'notYours' };
     Object.assign(this, this.undoStack.pop().state);
@@ -803,17 +843,49 @@ export class Game {
   }
 
   // コストの上限: 共有なら RULES.soloCost.max、それ以外の行動値制は RULES.costMax、ターン制は上限なし
-  costCap() {
+  costCap(pid) {
+    if (this.atb && pid) return RULES.atb[pid].max;
     if (this.pool) return RULES.soloCost.max;
     return !this.turnBased && RULES.costMax ? RULES.costMax : Infinity;
   }
 
   gainCost(pid, amount, ev) {
     const p = this.players[pid];
-    const max = this.costCap();
+    const max = this.costCap(pid);
     const gained = Math.max(0, Math.min(amount, max - p.cost));
     p.cost += gained;
     if (gained) ev.push({ type: 'costGain', pid, amount: gained });
+  }
+
+  // v0.44: 時間でのコスト回復。味方の番の間、毎フレーム呼ぶ。focus = ルスカーが集中中（回復が速い）
+  // 満タンの間は溜めない（溜め置きできない）。コストの整数が変わったら true
+  tickCost(dt, focus = false) {
+    if (!this.atb || this.over || this.enemyPending) return false;
+    let changed = false;
+    for (const pid of this.alivePids()) {
+      const p = this.players[pid];
+      const a = RULES.atb[pid];
+      if (p.cost >= a.max) {
+        p.regen = 0;
+        continue;
+      }
+      const ms = pid === 'p1' && focus ? RULES.atb.focusMs : a.ms;
+      p.regen += dt / ms;
+      while (p.regen >= 1 && p.cost < a.max) {
+        p.regen -= 1;
+        p.cost += 1;
+        changed = true;
+      }
+      if (p.cost >= a.max) p.regen = 0;
+    }
+    return changed;
+  }
+
+  // v0.44: 次の 1 回復までの進み（0..1）。表示用
+  regenFrac(pid) {
+    const p = this.players[pid];
+    if (!this.atb || p.cost >= RULES.atb[pid].max) return 0;
+    return Math.min(1, p.regen);
   }
 
   // ---------------- 効果
@@ -1054,7 +1126,10 @@ export class Game {
       this.enemyActsLeft--;
       if (this.enemyActsLeft > 0) return ev;
       const costs = {};
-      for (const pid of this.alivePids()) this.players[pid].cost = costs[pid] = this.turnCost(this.round + 1, pid);
+      for (const pid of this.alivePids()) {
+        this.players[pid].cost = costs[pid] = this.turnCost(this.round + 1, pid);
+        this.players[pid].regen = 0;
+      }
       this.ended = { p1: false, p2: false };
       this.rerolled = { p1: false, p2: false };
       this.newHand();

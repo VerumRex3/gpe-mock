@@ -25,12 +25,22 @@ if (over.enchant) for (const [k, v] of Object.entries(over.enchant)) Object.assi
 if (over.cards) for (const [k, v] of Object.entries(over.cards)) Object.assign(data.CARDS[k], v);
 if (over.decks) Object.assign(data.DECKS, over.decks);
 if (over.enemy) for (const [k, v] of Object.entries(over.enemy)) Object.assign(data.ENEMY.cards[k], v);
+// v0.44: { atb: { on, p1: {max, ms}, p2: {...}, weakRefund, focusMs }, instant: false, bullet: { plainMul } }
+if (over.atb) {
+  const { p1, p2, ...rest } = over.atb;
+  Object.assign(data.RULES.atb, rest);
+  if (p1) Object.assign(data.RULES.atb.p1, p1);
+  if (p2) Object.assign(data.RULES.atb.p2, p2);
+}
+if (over.instant != null) data.RULES.instantFire = over.instant;
+if (over.bullet) Object.assign(data.RULES.bullet, over.bullet);
 
 // crit: 弾丸がクリティカルになる割合（弱点の 0.3 秒に合わせられるか）/ smart: 陣と加護の置き場所を考えるか
 // noise: でたらめな手を選ぶ割合
 const SKILL = {
-  good: { noise: 0.05, crit: 0.8, smart: true, parry: () => 0.6 + Math.random() * 0.4, items: true },
-  novice: { noise: 0.3, crit: 0.3, smart: false, parry: () => 0.15 + Math.random() * 0.8, items: false },
+  // keep（v0.44 時間回復）: 弱点がまだ出るなら、撃つ1発分のコストを残してカードを使う
+  good: { noise: 0.05, crit: 0.8, smart: true, parry: () => 0.6 + Math.random() * 0.4, items: true, keep: true },
+  novice: { noise: 0.3, crit: 0.3, smart: false, parry: () => 0.15 + Math.random() * 0.8, items: false, keep: false },
 };
 
 const rand = (arr) => arr[Math.floor(Math.random() * arr.length)];
@@ -102,14 +112,18 @@ function candidates(g, sk) {
   const { p1, p2 } = g.players;
   const missing = (pid) => g.players[pid].maxHp - g.players[pid].hp;
   // v0.39: 弾は攻撃フェーズでまとめて飛ぶので、陣を待たずに撃ってよい。クリティカルは1ターンに弱点の回数（perTurn）まで
-  if (g.canAct('p1') && p1.stock.length && p1.cost >= g.fireCost('p1') && !p1.turn.noFire) {
-    out.push({ s: 6, f: () => {
+  const fireOk = !g.atb || g.botWeakNow || p1.cost >= data.RULES.atb.p1.max || g.fireCost('p1') === 0;
+  if (fireOk && g.canAct('p1') && p1.stock.length && p1.cost >= g.fireCost('p1') && !p1.turn.noFire) {
+    out.push({ s: g.atb && g.botWeakNow ? 11 : 6, f: () => {
       // 集中（呼吸を留めて・視界は良好）の間は弱点が長く見えるので当てやすい
       const focus = p1.st.focus || g.botSight > 0;
       if (g.botSight > 0) g.botSight--;
-      const crit = g.weakLeft > 0 && Math.random() < Math.min(0.95, sk.crit * (focus ? 1.35 : 1));
+      const weakOk = g.atb ? g.botWeakNow : g.weakLeft > 0;
+      const crit = weakOk && Math.random() < Math.min(0.95, sk.crit * (focus ? 1.35 : 1));
       const r = g.useStock('p1', { crit });
       if (r?.crit) g.weakLeft--;
+      // 1回の弱点でクリティカルになるのは1発（外したら、その弱点はもう狙えないことにする）
+      if (g.atb && g.botWeakNow) g.botWeakNow = false;
       return r;
     } });
   }
@@ -129,6 +143,7 @@ function candidates(g, sk) {
       let s = 0;
       let opt = {};
       if (c.owner === 'p1') {
+        if (g.atb && sk.keep && g.botWeakAhead && !g.botWeakNow && p1.stock.length && p1.cost - c.cost < g.fireCost('p1')) return;
         s = ruskarScore(g, c, p1);
         if (s <= 0) return;
         out.push({ s, f: () => { const r = g.playCard(hid, slot, opt); if (c.act === 'sight' && r && !r.error) g.botSight = 2; return r; } });
@@ -181,6 +196,39 @@ function playerTurn(g, sk) {
   }
 }
 
+// v0.44: 時間で回復するとき。30 秒を STEP ms ずつ進め、そのたびに打てる手を打つ。弱点はゲームと同じ出し方
+// ルスカーは弱点が出たときと、コストが満タンで溜まらないときだけ撃つ（上手い人も初心者も同じ。当たるかは sk.crit）
+const STEP = 250;
+function playerTurnAtb(g, sk) {
+  const R = data.RULES;
+  const w = R.weak;
+  const T = R.turn.timeLimitMs;
+  const span = (T - w.leadMs - w.tailMs) / w.perTurn;
+  const times = Array.from({ length: w.perTurn }, (_, i) => w.leadMs + span * i + Math.random() * Math.max(0, span - w.showMs - w.graceMs));
+  g.weakLeft = w.perTurn;
+  g.botSight = 0;
+  for (let t = 0; t < T && !g.over && !g.enemyPending; t += STEP) {
+    g.botWeakNow = times.some((x) => x >= t && x < t + STEP);
+    g.botWeakAhead = times.some((x) => x >= t);
+    if (sk.items) {
+      const { p1, p2 } = g.players;
+      if (!g.items[1].used && Math.min(p1.hp, p2.hp) < 30) g.useItem(1);
+      if (!g.items[2].used && p1.cost + p2.cost <= 2) g.useItem(2);
+      if (!g.items[0].used && p1.stock.length >= 1) g.useItem(0);
+      if (!g.items[3].used && p1.hand.some((c) => c?.id === 'junk')) g.useItem(3);
+    }
+    for (let guard = 0; guard < 30 && !g.over && !g.enemyPending; guard++) {
+      const cs = candidates(g, sk).filter((c) => c.s > 0 && c.s !== 1.2);
+      if (!cs.length) break;
+      const pick = Math.random() < sk.noise ? rand(cs) : cs.reduce((a, b) => (b.s > a.s ? b : a));
+      const r = pick.f();
+      if (!r || r.error) break;
+    }
+    g.botWeakNow = false;
+    g.tickCost(STEP, !!g.players.p1.st.focus);
+  }
+}
+
 function run(sk) {
   const g = new Game(Math.random, 'duo');
   let enemyActs = 0;
@@ -195,7 +243,8 @@ function run(sk) {
       const i = Math.max(deck.findIndex((c) => c.id === 'reload'), deck.findIndex((c) => c.id === 'raid'));
       g.pickFromDeck(i >= 0 ? i : deck.length ? 0 : null);
     }
-    playerTurn(g, sk);
+    if (g.atb) playerTurnAtb(g, sk);
+    else playerTurn(g, sk);
     if (g.over) break;
     if (!g.enemyPending) for (const pid of g.alivePids()) g.endTurn(pid);
     maxTurn = Math.max(maxTurn, hp0 - g.enemy.hp);
