@@ -145,7 +145,7 @@ export const CARDS = {
   infinite: { name: '無限弾倉', owner: 'p1', type: 'buff', cost: 2, act: 'infinite', text: 'このターン\n撃っても弾倉が\n減らない\n（乱れ打ちと同じ\nターンは使えない）' },
   gift: { name: '天賦構築', owner: 'p1', type: 'buff', cost: 1, need: 'partnerHand', act: 'gift', text: 'ラティシアの手札\nからランダムに\n1枚を複製して\n手札へ（廃棄）' },
   sync: { name: '周波連動', owner: 'p1', type: 'buff', cost: 3, act: 'sync', text: 'このターン\nラティシアが陣を\n張る・直すたび\n次弾の複製を撃つ' },
-  accel: { name: '加速する衝動', owner: 'p1', type: 'buff', cost: 3, act: 'accel', text: 'このターン撃つたび\n変速+1（最大2）\n変速1につき\n複製を1発撃つ\n終了時 山札に倦怠' },
+  accel: { name: '加速する衝動', owner: 'p1', type: 'buff', cost: 3, act: 'accel', text: 'このターン撃つたび\n変速+1（最大2）\n変速1につき複製を\n1発（素の5ダメージ）\n終了時 山札に倦怠' },
   hunt: { name: '徹底した狩り', owner: 'p1', type: 'buff', cost: 2, act: 'hunt', text: 'この戦闘中\n弾丸が当たるたび\n追加攻撃3' },
   breath: { name: '呼吸を留めて', owner: 'p1', type: 'focus', cost: 1, act: 'breath', text: '次に撃つまで\n集中\n集中：弱点が\n1秒長く見える' },
   flash: { name: '閃光弾', owner: 'p1', type: 'debuff', cost: 0, act: 'flash', text: '敵にブレイク+1\nブレイク：防御の\n獲得−10%×ブレイク\n毎ターン1減る' },

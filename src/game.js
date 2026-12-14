@@ -626,6 +626,13 @@ export class Game {
     const p1 = this.players.p1;
     const e = this.enemy;
     const card = s.card;
+    // v0.45: 変速の複製は素の弾（陣の加護・クリティカル・追加攻撃・引火・衝動を受けない）。
+    // v0.44 で1ターンに撃てる回数が増え、複製が全部の強化を受けると加速する衝動だけで1ターンのダメージが約3倍になったため
+    if (s.shift) {
+      ev.push({ type: 'shot', card, crit: false, steps: [], at: s.at, base: RULES.bullet.dmg });
+      this.hitEnemy(RULES.bullet.dmg, ev, { crit: false });
+      return;
+    }
     const { dmg: body, steps } = this.shotDamage(card, s.crit);
     // v0.44: 弱点以外の弾は本体のダメージに plainMul を掛ける（1 なら今のまま）
     const plainMul = s.crit ? 1 : RULES.bullet.plainMul ?? 1;
