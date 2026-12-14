@@ -2221,7 +2221,7 @@ function drawTitle(ctx, w, h, ready) {
   ctx.fillText('BATTLE MOCK', w / 2, 330);
   ctx.font = font(30, 500);
   ctx.fillStyle = '#b9d3d8';
-  ctx.fillText('二人モード（1ターン30秒・1P はマウス）　戦闘モック v0.42', w / 2, 398);
+  ctx.fillText('二人モード（1ターン30秒・1P はマウス）　戦闘モック v0.43', w / 2, 398);
   ctx.font = font(22, 500);
   ctx.fillStyle = '#93abb1';
   // v0.35（2026-11-06 会議）: マルチを優先し、一人モードの更新は v0.34 で止める
@@ -2989,10 +2989,14 @@ export class View {
     const cfg = SOLO ? FAN.one : FAN.duo;
     const tk = cfg.tuck;
     const n = this.game.holder(hid).hand.length;
+    if (!n) return;
+    // v0.43: 天賦構築の複製（6枚目）にカーソルを置いたままターンが変わると、手札が5枚に戻ってもカーソルが6枚目を指し、
+    // 位置が NaN になってルスカーの手札が消えたままになった。カーソルは手札の範囲に収めて使う
+    const cur = Math.max(0, Math.min(n - 1, this.cursor[hid] ?? 0));
     const split = SPLIT && hid === 'solo';
     const half = n / 2;
     const side = (k) => (k < half ? 0 : 1);
-    const focus = side(this.cursor[hid]);
+    const focus = side(cur);
     const tucked = (k) => split && side(k) !== focus;
     const u = [0];
     for (let k = 1; k < n; k++) {
@@ -3004,7 +3008,7 @@ export class View {
     const last = u[n - 1];
     const lo = last - fan.reach;
     const hi = fan.reach;
-    const center = lo > hi ? last / 2 : Math.max(lo, Math.min(hi, u[this.cursor[hid]]));
+    const center = lo > hi ? last / 2 : Math.max(lo, Math.min(hi, u[cur]));
     // 扇（大きな円）の上の、角度 a の位置。y は画面の上からの高さ
     const onFan = (a) => ({ x: fan.cx + fan.R * Math.sin(a), y: cfg.top + fan.R * (1 - Math.cos(a)), a });
     // しまう側: 境目のカード（カーソル側の端）から sign の向きに、扇に接する小さな円で曲がり下りる
@@ -3033,13 +3037,13 @@ export class View {
       const t = isTucked ? tuckAt(k) : onFan((u[i] - center) * fan.step);
       if (isTucked) t.y += tk.drop;
       // 位置・向き・しまい具合は少しずつ目標へ寄せる（並びが変わるときもなめらかに動く）
-      if (s.fx == null) Object.assign(s, { fx: t.x, fy: t.y, fa: t.a, tuck: isTucked ? 1 : 0 });
+      if (s.fx == null || !Number.isFinite(s.fx)) Object.assign(s, { fx: t.x, fy: t.y, fa: t.a, tuck: isTucked ? 1 : 0 });
       s.fx += (t.x - s.fx) * ease;
       s.fy += (t.y - s.fy) * ease;
       s.fa += (t.a - s.fa) * ease;
       s.tuck += ((isTucked ? 1 : 0) - s.tuck) * ease;
       const d = s.fa / fan.step;
-      const sel = this.phase === 'player' && this.cursor[hid] === i && this.game.canAct(hid);
+      const sel = this.phase === 'player' && cur === i && this.game.canAct(hid);
       s.lift += ((sel ? 1 : 0) - s.lift) * Math.min(1, dt * 0.016);
       s.home.x = s.fx;
       s.home.y = H - s.fy;
