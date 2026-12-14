@@ -282,6 +282,10 @@ export class Game {
     if ((card.type === 'load' || card.type === 'arcana' || card.type === 'bullet') && stock.length >= RULES.stockMax) return 'full';
     if (card.need === 'empty' && this.players.p1.stock.length) return 'notEmpty';
     if (card.need === 'urge' && !this.players.p1.st.urge) return 'noUrge';
+    // v0.42: 乱れ打ち（撃つコスト0）と無限弾倉（弾倉が減らない）がそろうと、30 秒クリックし続けるだけ撃ててしまうので、
+    // 同じターンには片方しか使えない（ユーザー指定の暫定。正式な裁定はチームで相談）
+    const tn = this.players.p1.turn;
+    if ((card.act === 'spray' && tn.infinite) || (card.act === 'infinite' && tn.spray)) return 'exclusive';
     if (card.need === 'partnerHand' && !this.players.p2.hand.some(Boolean)) return 'noCard';
     if (card.ench && !this.jins.some((_, i) => !this.checkBless(i, card.ench))) return this.jins.some(Boolean) ? 'buffFull' : 'noJin';
     if (card.type === 'mend' && !this.jins.some((j) => j && j.hp > 0 && j.hp < j.maxHp)) return 'noMend';

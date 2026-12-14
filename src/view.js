@@ -2221,7 +2221,7 @@ function drawTitle(ctx, w, h, ready) {
   ctx.fillText('BATTLE MOCK', w / 2, 330);
   ctx.font = font(30, 500);
   ctx.fillStyle = '#b9d3d8';
-  ctx.fillText('二人モード（1ターン30秒・1P はマウス）　戦闘モック v0.41', w / 2, 398);
+  ctx.fillText('二人モード（1ターン30秒・1P はマウス）　戦闘モック v0.42', w / 2, 398);
   ctx.font = font(22, 500);
   ctx.fillStyle = '#93abb1';
   // v0.35（2026-11-06 会議）: マルチを優先し、一人モードの更新は v0.34 で止める
@@ -3969,7 +3969,7 @@ function stockPoint(pid) {
 
 const DENY = {
   rerolled: '引き直しは1ターン1回', cost: 'コスト不足', full: 'もう置けない', noBullet: '弾倉が空', noArcana: '魔法陣が空',
-  noFire: 'このターンは撃てない', notEmpty: '弾倉が空のときだけ', noUrge: '衝動がない', noCard: '相方の手札がない',
+  noFire: 'このターンは撃てない', notEmpty: '弾倉が空のときだけ', noUrge: '衝動がない', noCard: '相方の手札がない', exclusive: '乱れ打ちと無限弾倉は同じターンに使えない',
   jinFull: '陣は満タン', noJin: '陣がない', buffFull: 'これ以上付けられない', hasBuff: 'その加護は付いている', noMend: '減っている陣がない', noSlot: '使えない',
 };
 
